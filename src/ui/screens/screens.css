@@ -675,3 +675,83 @@
 .sv-hidden-file-input {
   display: none;
 }
+
+/* ==========================================================================
+   Desktop Responsive Upgrades (>= 900px & >= 1240px)
+   Mobile & compact tablet (< 900px) remain unchanged above.
+   ========================================================================== */
+@media (min-width: 900px) {
+  .sv-screen-container {
+    max-width: 1360px;
+    padding: 0 16px;
+  }
+
+  .sv-stars-top {
+    padding: 16px 16px 8px;
+  }
+
+  .sv-filter-bar {
+    padding: 4px 16px 8px;
+  }
+
+  .sv-ai-results-header {
+    padding: 8px 16px 12px;
+  }
+
+  .sv-repo-feed {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+    align-content: start;
+    align-items: stretch;
+    padding: 12px 16px 32px;
+  }
+
+  .sv-repo-feed > .sv-banner-card,
+  .sv-repo-feed > .sv-empty-state,
+  .sv-repo-feed > .sv-loading-state,
+  .sv-repo-feed > .sv-status-banner {
+    grid-column: 1 / -1;
+  }
+
+  .sv-collections-overview {
+    padding: 20px 16px 36px;
+    gap: 20px;
+  }
+
+  .sv-folders-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 16px;
+  }
+
+  .sv-settings-page {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 20px;
+    align-items: start;
+    padding: 20px 16px 40px;
+  }
+
+  .sv-settings-page > .sv-page-header {
+    grid-column: 1 / -1;
+  }
+
+  .sv-settings-card {
+    height: 100%;
+  }
+}
+
+@media (min-width: 1240px) {
+  .sv-screen-container {
+    padding: 0 24px;
+  }
+
+  .sv-repo-feed {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .sv-folders-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+

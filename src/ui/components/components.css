@@ -643,3 +643,45 @@
   justify-content: flex-end;
   padding-top: 4px;
 }
+
+/* ==========================================================================
+   Desktop Responsive Upgrades (>= 900px)
+   Mobile (< 600px) and compact tablet (600px - 899px) remain unchanged.
+   ========================================================================== */
+@media (min-width: 900px) {
+  .sv-repo-card {
+    height: 100%;
+  }
+
+  .sv-repo-tags {
+    margin-top: auto;
+    padding-top: 2px;
+  }
+
+  .sv-sheet-backdrop {
+    align-items: stretch;
+    justify-content: flex-end;
+    padding: 0;
+  }
+
+  .sv-sheet {
+    width: 460px;
+    max-width: 90vw;
+    height: 100dvh;
+    max-height: 100dvh;
+    border-radius: var(--md-sys-shape-corner-large) 0 0 var(--md-sys-shape-corner-large);
+    animation: sv-slide-in-right var(--motion-standard);
+  }
+}
+
+@keyframes sv-slide-in-right {
+  from {
+    transform: translateX(36px);
+    opacity: 0;
+  }
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+
