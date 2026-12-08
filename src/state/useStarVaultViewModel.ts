@@ -1044,6 +1044,8 @@ export function useStarVaultViewModel(
     }
   }, []);
 
+  const firestoreCleanupRef = useRef<(() => void) | null>(null);
+
   // Firebase Auth & real-time Firestore sync effect
   useEffect(() => {
     let unsubPrefs: (() => void) | null = null;
@@ -1059,6 +1061,28 @@ export function useStarVaultViewModel(
       unsubCols = null;
       unsubMeta = null;
     };
+    firestoreCleanupRef.current = cleanupFirestore;
+
+    // Complete any pending signInWithRedirect flow
+    const cloudInit = repository.cloudSync;
+    if (cloudInit) {
+      void cloudInit
+        .consumeRedirectResult()
+        .then((redirectUser) => {
+          if (!disposed && redirectUser) {
+            notifyMessage(
+              `Signed in as ${redirectUser.email || redirectUser.displayName || 'Google user'}`,
+            );
+          }
+        })
+        .catch((err) => {
+          if (!disposed) {
+            const msg = err instanceof Error ? err.message : 'Google Sign-In failed';
+            setCloudAuthError(msg);
+            notifyMessage(msg);
+          }
+        });
+    }
 
     const unsubAuth = repository.onAuthStateChange((user) => {
       if (disposed) return;
@@ -1110,7 +1134,9 @@ export function useStarVaultViewModel(
           });
         },
         (err) => {
-          setCloudAuthError(err.message);
+          if (activeObservedUidRef.current === user.uid) {
+            setCloudAuthError(err.message);
+          }
         },
       );
 
@@ -1122,7 +1148,9 @@ export function useStarVaultViewModel(
           });
         },
         (err) => {
-          setCloudAuthError(err.message);
+          if (activeObservedUidRef.current === user.uid) {
+            setCloudAuthError(err.message);
+          }
         },
       );
 
@@ -1134,17 +1162,20 @@ export function useStarVaultViewModel(
           });
         },
         (err) => {
-          setCloudAuthError(err.message);
+          if (activeObservedUidRef.current === user.uid) {
+            setCloudAuthError(err.message);
+          }
         },
       );
     });
 
     return () => {
       disposed = true;
+      firestoreCleanupRef.current = null;
       cleanupFirestore();
       unsubAuth();
     };
-  }, [formatCurrentTimeShort, repository, syncFromGitHub]);
+  }, [formatCurrentTimeShort, notifyMessage, repository, syncFromGitHub]);
 
   const signInWithGoogle = useCallback(() => {
     const cloud = repository.cloudSync;
@@ -1158,7 +1189,11 @@ export function useStarVaultViewModel(
     void (async () => {
       try {
         const user = await cloud.signInWithGoogle();
-        notifyMessage(`Signed in as ${user.email || user.displayName || 'Google user'}`);
+        if (user) {
+          notifyMessage(
+            `Signed in as ${user.email || user.displayName || 'Google user'}`,
+          );
+        }
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Google Sign-In failed';
         setCloudAuthError(msg);
@@ -1199,6 +1234,9 @@ export function useStarVaultViewModel(
     const cloud = repository.cloudSync;
     if (!cloud || isGoogleAuthBusy) return;
     setIsGoogleAuthBusy(true);
+    // Detach Firestore listeners BEFORE signing out to avoid permission-denied race
+    activeObservedUidRef.current = null;
+    firestoreCleanupRef.current?.();
     void (async () => {
       try {
         await cloud.signOutFromGoogle();

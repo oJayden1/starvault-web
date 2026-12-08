@@ -695,10 +695,17 @@ export class StarVaultRepository {
   }
 
   async resetAllAiAnalysisFlags(): Promise<void> {
+    const now = this.clockMillis();
+    const updatedRepos: StarredRepo[] = [];
     await this.updateLibrary((snap) => ({
       ...snap,
-      repos: snap.repos.map((repo) => ({ ...repo, isAiAnalyzed: false })),
+      repos: snap.repos.map((repo) => {
+        const next = { ...repo, isAiAnalyzed: false, metaUpdatedAtMillis: now };
+        updatedRepos.push(next);
+        return next;
+      }),
     }));
+    this.pushRepoMetaListIfSignedIn(updatedRepos);
   }
 
   async clearLocalCache(): Promise<void> {
@@ -1029,28 +1036,31 @@ export class StarVaultRepository {
     }
     this.syncInProgress = true;
     try {
-      return await this.mutex.runExclusive(async () => {
-        const prefs = this.preferencesSnapshot;
-        const snap = this.librarySnapshot;
-        const remoteRepos = await this.gitHubClient.fetchStarredRepos(
-          prefs.githubPat,
-          onProgress,
-          signal,
-        );
+      const githubPat = await this.mutex.runExclusive(
+        () => this.preferencesSnapshot.githubPat,
+      );
+      const remoteRepos = await this.gitHubClient.fetchStarredRepos(
+        githubPat,
+        onProgress,
+        signal,
+      );
 
+      return await this.mutex.runExclusive(() => {
+        const latestPrefs = this.preferencesSnapshot;
+        const latestSnap = this.librarySnapshot;
         const syncIso = this.currentIsoTimestamp();
         const syncEpochMs = this.clockMillis();
         const { snapshot: updatedSnapshot, keptUnstarredCount } =
           StarVaultRepository.mergeSyncedRepos(
-            snap,
+            latestSnap,
             remoteRepos,
-            prefs.keepUnstarredWithNotes,
+            latestPrefs.keepUnstarredWithNotes,
             syncIso,
           );
 
         this.writeLibraryLocked(updatedSnapshot);
         this.writePreferencesLocked({
-          ...this.preferencesSnapshot,
+          ...latestPrefs,
           lastSyncTimestamp: syncEpochMs,
         });
 
@@ -1076,23 +1086,25 @@ export class StarVaultRepository {
     }
     this.syncInProgress = true;
     try {
-      return await this.mutex.runExclusive(async () => {
-        const prefs = this.preferencesSnapshot;
-        const snap = this.librarySnapshot;
-        const knownIds = snap.hasRealSyncOccurred
-          ? new Set(snap.repos.map((r) => r.id))
-          : new Set<number>();
+      const { githubPat, knownIds } = await this.mutex.runExclusive(() => ({
+        githubPat: this.preferencesSnapshot.githubPat,
+        knownIds: this.librarySnapshot.hasRealSyncOccurred
+          ? new Set(this.librarySnapshot.repos.map((r) => r.id))
+          : new Set<number>(),
+      }));
 
-        const newRepos = await this.gitHubClient.fetchDeltaStarredRepos(
-          prefs.githubPat,
-          knownIds,
-          signal,
-        );
+      const newRepos = await this.gitHubClient.fetchDeltaStarredRepos(
+        githubPat,
+        knownIds,
+        signal,
+      );
 
+      return await this.mutex.runExclusive(() => {
+        const latestSnap = this.librarySnapshot;
         const syncIso = this.currentIsoTimestamp();
         const syncEpochMs = this.clockMillis();
         const { snapshot: updatedSnapshot, addedIds } =
-          StarVaultRepository.mergeDeltaSyncedRepos(snap, newRepos, syncIso);
+          StarVaultRepository.mergeDeltaSyncedRepos(latestSnap, newRepos, syncIso);
 
         this.writeLibraryLocked(updatedSnapshot);
         this.writePreferencesLocked({
@@ -1162,11 +1174,12 @@ export class StarVaultRepository {
     const seenColIds = new Set<string>();
     const mergedCollections: CollectionFolder[] = [];
     for (const col of [...current.collections, ...imported.collections]) {
-      if (!seenColIds.has(col.id)) {
+      if (!seenColIds.has(col.id) && !(col.id in current.deletedCollectionIds)) {
         seenColIds.add(col.id);
         mergedCollections.push(col);
       }
     }
+    const activeColIds = new Set(mergedCollections.map((c) => c.id));
 
     const importedById = new Map<number, StarredRepo>(
       imported.repos.map((r) => [r.id, r]),
@@ -1187,12 +1200,19 @@ export class StarVaultRepository {
         }
       }
 
+      const candidateCol = backup.collectionId ?? repo.collectionId;
+      const safeCol =
+        candidateCol &&
+        (activeColIds.has(candidateCol) || !(candidateCol in current.deletedCollectionIds))
+          ? candidateCol
+          : null;
+
       return {
         ...repo,
         aiSummary: backup.aiSummary ?? repo.aiSummary,
         aiTags: backup.aiTags.length > 0 ? [...backup.aiTags] : repo.aiTags,
         customTags: mergedCustomTags,
-        collectionId: backup.collectionId ?? repo.collectionId,
+        collectionId: safeCol,
         personalNote:
           backup.personalNote.trim().length > 0
             ? backup.personalNote
@@ -1205,7 +1225,13 @@ export class StarVaultRepository {
       };
     });
 
-    const extraBackedUp = imported.repos.filter((r) => !currentIds.has(r.id));
+    const extraBackedUp = imported.repos
+      .filter((r) => !currentIds.has(r.id))
+      .map((r) =>
+        r.collectionId && r.collectionId in current.deletedCollectionIds
+          ? { ...r, collectionId: null }
+          : r,
+      );
 
     return {
       ...current,

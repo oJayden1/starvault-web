@@ -13,7 +13,7 @@ import {
 import { GitHubSyncClient } from '../data/remote/githubSyncClient';
 import { AiJsonParser } from '../data/remote/ai/aiJsonParser';
 import { OpenAiCompatibleProvider } from '../data/remote/ai/aiProvider';
-import { CloudPayloadMapper } from '../data/remote/cloud/cloudModels';
+import { CloudPayloadMapper, truncateUtf8Bytes } from '../data/remote/cloud/cloudModels';
 import { CloudMergeEngine } from '../data/repository/cloudMergeEngine';
 import { StarVaultRepository } from '../data/repository/starVaultRepository';
 
@@ -659,5 +659,35 @@ describe('StarVaultDataTest (1:1 parity with Android StarVaultDataTest.kt)', () 
     expect('isAiAnalyzed' in createMap).toBe(false);
     expect('aiAnalyzed' in createMap).toBe(true);
     expect(createMap.userId).toBe('uid_abc');
+  });
+
+  it('truncateUtf8Bytes_respectsMultiByteEmojiBoundaries', () => {
+    const emojis = '🚀'.repeat(20); // 4 bytes each = 80 bytes
+    const truncated = truncateUtf8Bytes(emojis, 64);
+    expect(new TextEncoder().encode(truncated).length).toBeLessThanOrEqual(64);
+    expect(truncated).toBe('🚀'.repeat(16));
+  });
+
+  it('resolveOpenAiEndpoint_stripsTrailingSlash', () => {
+    expect(
+      OpenAiCompatibleProvider.resolveOpenAiEndpoint(
+        'https://api.openai.com/v1/chat/completions/',
+      ),
+    ).toBe('https://api.openai.com/v1/chat/completions');
+  });
+
+  it('resetAllAiAnalysisFlags_bumpsMetaUpdatedAtMillis', async () => {
+    let clock = 50_000;
+    const repo = new StarVaultRepository({
+      storage: createInMemoryStorage(),
+      clockMillis: () => clock,
+      batchDelayMs: 0,
+      cloudSync: null,
+    });
+    await repo.resetAllAiAnalysisFlags();
+    expect(repo.getLibrary().repos.every((r) => !r.isAiAnalyzed && r.metaUpdatedAtMillis === 50_000)).toBe(
+      true,
+    );
+    repo.dispose();
   });
 });

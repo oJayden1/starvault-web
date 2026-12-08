@@ -85,6 +85,21 @@ export function cloudRepoMetaToSnapshotOrNull(
 }
 
 const VALID_ID_REGEX = /^[a-zA-Z0-9_-]+$/;
+const utf8Encoder = new TextEncoder();
+
+export function truncateUtf8Bytes(input: string, maxBytes: number): string {
+  if (maxBytes <= 0 || input.length === 0) return '';
+  if (utf8Encoder.encode(input).length <= maxBytes) return input;
+  let result = '';
+  let usedBytes = 0;
+  for (const ch of input) {
+    const byteLen = utf8Encoder.encode(ch).length;
+    if (usedBytes + byteLen > maxBytes) break;
+    result += ch;
+    usedBytes += byteLen;
+  }
+  return result;
+}
 
 export const CloudPayloadMapper = {
   isValidFirestoreId(id: string): boolean {
@@ -95,7 +110,7 @@ export const CloudPayloadMapper = {
     const seen = new Set<string>();
     const out: string[] = [];
     for (const raw of tags) {
-      const cleaned = raw.trim().slice(0, 64);
+      const cleaned = truncateUtf8Bytes(raw.trim(), 64);
       if (!cleaned) continue;
       const key = cleaned.toLowerCase();
       if (seen.has(key)) continue;
@@ -109,11 +124,11 @@ export const CloudPayloadMapper = {
   preferencesCreateMap(uid: string, prefs: VaultPreferences): Record<string, unknown> {
     return {
       userId: uid,
-      githubPat: prefs.githubPat.slice(0, 512),
+      githubPat: truncateUtf8Bytes(prefs.githubPat, 512),
       aiProvider: prefs.aiProvider,
-      aiApiKey: prefs.aiApiKey.slice(0, 512),
-      aiModelId: prefs.aiModelId.slice(0, 128),
-      customBaseUrl: prefs.customBaseUrl.slice(0, 512),
+      aiApiKey: truncateUtf8Bytes(prefs.aiApiKey, 512),
+      aiModelId: truncateUtf8Bytes(prefs.aiModelId, 128),
+      customBaseUrl: truncateUtf8Bytes(prefs.customBaseUrl, 512),
       keepUnstarredWithNotes: prefs.keepUnstarredWithNotes,
       autoSyncEnabled: prefs.autoSyncEnabled,
       prefsUpdatedAtMillis: Math.max(0, Math.trunc(prefs.prefsUpdatedAtMillis)),
@@ -124,11 +139,11 @@ export const CloudPayloadMapper = {
 
   preferencesUpdateMap(prefs: VaultPreferences): Record<string, unknown> {
     return {
-      githubPat: prefs.githubPat.slice(0, 512),
+      githubPat: truncateUtf8Bytes(prefs.githubPat, 512),
       aiProvider: prefs.aiProvider,
-      aiApiKey: prefs.aiApiKey.slice(0, 512),
-      aiModelId: prefs.aiModelId.slice(0, 128),
-      customBaseUrl: prefs.customBaseUrl.slice(0, 512),
+      aiApiKey: truncateUtf8Bytes(prefs.aiApiKey, 512),
+      aiModelId: truncateUtf8Bytes(prefs.aiModelId, 128),
+      customBaseUrl: truncateUtf8Bytes(prefs.customBaseUrl, 512),
       keepUnstarredWithNotes: prefs.keepUnstarredWithNotes,
       autoSyncEnabled: prefs.autoSyncEnabled,
       prefsUpdatedAtMillis: Math.max(0, Math.trunc(prefs.prefsUpdatedAtMillis)),
@@ -145,8 +160,8 @@ export const CloudPayloadMapper = {
   ): Record<string, unknown> {
     return {
       userId: uid,
-      name: (name.trim() || 'Folder').slice(0, 80),
-      iconName: (iconName.trim() || 'folder').slice(0, 40),
+      name: truncateUtf8Bytes(name.trim() || 'Folder', 80),
+      iconName: truncateUtf8Bytes(iconName.trim() || 'folder', 40),
       deleted,
       clientUpdatedAtMillis: Math.max(0, Math.trunc(updatedAtMillis)),
       createdAt: serverTimestamp(),
@@ -161,8 +176,8 @@ export const CloudPayloadMapper = {
     updatedAtMillis: number,
   ): Record<string, unknown> {
     return {
-      name: (name.trim() || 'Folder').slice(0, 80),
-      iconName: (iconName.trim() || 'folder').slice(0, 40),
+      name: truncateUtf8Bytes(name.trim() || 'Folder', 80),
+      iconName: truncateUtf8Bytes(iconName.trim() || 'folder', 40),
       deleted,
       clientUpdatedAtMillis: Math.max(0, Math.trunc(updatedAtMillis)),
       updatedAt: serverTimestamp(),
@@ -175,14 +190,14 @@ export const CloudPayloadMapper = {
         ? repo.collectionId
         : null;
     const cleanSummary = repo.aiSummary?.trim()
-      ? repo.aiSummary.trim().slice(0, 1000)
+      ? truncateUtf8Bytes(repo.aiSummary.trim(), 1000)
       : null;
 
     const payload: Record<string, unknown> = {
       userId: uid,
       aiTags: this.sanitizeTagList(repo.aiTags, 10),
       customTags: this.sanitizeTagList(repo.customTags, 30),
-      personalNote: repo.personalNote.slice(0, 5000),
+      personalNote: truncateUtf8Bytes(repo.personalNote, 5000),
       aiAnalyzed: repo.isAiAnalyzed,
       clientUpdatedAtMillis: Math.max(0, Math.trunc(repo.metaUpdatedAtMillis)),
       createdAt: serverTimestamp(),
@@ -199,7 +214,7 @@ export const CloudPayloadMapper = {
         ? repo.collectionId
         : null;
     const cleanSummary = repo.aiSummary?.trim()
-      ? repo.aiSummary.trim().slice(0, 1000)
+      ? truncateUtf8Bytes(repo.aiSummary.trim(), 1000)
       : null;
 
     return {
@@ -207,7 +222,7 @@ export const CloudPayloadMapper = {
       aiSummary: cleanSummary ?? deleteField(),
       aiTags: this.sanitizeTagList(repo.aiTags, 10),
       customTags: this.sanitizeTagList(repo.customTags, 30),
-      personalNote: repo.personalNote.slice(0, 5000),
+      personalNote: truncateUtf8Bytes(repo.personalNote, 5000),
       aiAnalyzed: repo.isAiAnalyzed,
       clientUpdatedAtMillis: Math.max(0, Math.trunc(repo.metaUpdatedAtMillis)),
       updatedAt: serverTimestamp(),

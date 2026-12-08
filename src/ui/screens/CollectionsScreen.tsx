@@ -71,17 +71,18 @@ export const CollectionsScreen: React.FC<CollectionsScreenProps> = ({
   const drillMenuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    const hasModal =
+    const hasOtherModal =
       showCreateDialog ||
       editingFolder !== null ||
-      deletingFolder !== null ||
       showBulkCollectionDialog ||
       showBulkTagDialog;
-    if (hasModal) return;
+    if (hasOtherModal) return;
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
-      if (drillMenuOpen) {
+      if (deletingFolder !== null) {
+        setDeletingFolder(null);
+      } else if (drillMenuOpen) {
         setDrillMenuOpen(false);
       } else if (uiState.isBulkSelectionActive) {
         onClearBulkSelection();
@@ -557,8 +558,15 @@ const CollectionGridCard: React.FC<CollectionGridCardProps> = ({
         setMenuOpen(false);
       }
     };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMenuOpen(false);
+    };
     document.addEventListener('mousedown', onClickOutside);
-    return () => document.removeEventListener('mousedown', onClickOutside);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onClickOutside);
+      window.removeEventListener('keydown', onKeyDown);
+    };
   }, [menuOpen]);
 
   return (

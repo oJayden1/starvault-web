@@ -1,6 +1,8 @@
 import {
+  getRedirectResult,
   onAuthStateChanged,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   type Auth,
   type User,
@@ -52,6 +54,34 @@ function toNonNegInt(val: unknown, fallback = 0): number {
 
 function toBool(val: unknown, fallback = false): boolean {
   return typeof val === 'boolean' ? val : fallback;
+}
+
+function extractFirebaseErrorCode(err: unknown): string {
+  if (typeof err === 'object' && err !== null && 'code' in err) {
+    const code = (err as { code?: unknown }).code;
+    if (typeof code === 'string') return code;
+  }
+  return '';
+}
+
+function mapFirebaseAuthError(err: unknown): string {
+  const code = extractFirebaseErrorCode(err);
+  switch (code) {
+    case 'auth/unauthorized-domain': {
+      const host =
+        typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+      return `Add "${host}" to Firebase Console → Authentication → Settings → Authorized domains to enable Google Sign-In.`;
+    }
+    case 'auth/popup-blocked':
+      return 'Browser blocked the sign-in popup — redirecting instead or allow popups for this site.';
+    case 'auth/popup-closed-by-user':
+    case 'auth/cancelled-popup-request':
+      return 'Google Sign-In was cancelled.';
+    case 'auth/network-request-failed':
+      return 'Network error while contacting Google Sign-In. Check your connection.';
+    default:
+      return err instanceof Error ? err.message : 'Google Sign-In failed.';
+  }
 }
 
 function mapPreferencesDoc(
@@ -141,18 +171,45 @@ export class CloudSyncRepository {
     };
   }
 
-  async signInWithGoogle(): Promise<CloudUserIdentity> {
-    const provider = createGoogleAuthProvider();
-    const cred = await signInWithPopup(this.auth, provider);
-    const user = cred.user;
-    if (!user || !user.uid) {
-      throw new Error('Google Sign-In did not return a valid user.');
+  async consumeRedirectResult(): Promise<CloudUserIdentity | null> {
+    try {
+      const cred = await getRedirectResult(this.auth);
+      const user = cred?.user;
+      if (!user || !user.uid) return null;
+      return {
+        uid: user.uid,
+        displayName: user.displayName,
+        email: user.email,
+      };
+    } catch (err) {
+      throw new Error(mapFirebaseAuthError(err));
     }
-    return {
-      uid: user.uid,
-      displayName: user.displayName,
-      email: user.email,
-    };
+  }
+
+  async signInWithGoogle(): Promise<CloudUserIdentity | null> {
+    const provider = createGoogleAuthProvider();
+    try {
+      const cred = await signInWithPopup(this.auth, provider);
+      const user = cred.user;
+      if (!user || !user.uid) {
+        throw new Error('Google Sign-In did not return a valid user.');
+      }
+      return {
+        uid: user.uid,
+        displayName: user.displayName,
+        email: user.email,
+      };
+    } catch (err) {
+      const code = extractFirebaseErrorCode(err);
+      if (
+        code === 'auth/popup-blocked' ||
+        code === 'auth/operation-not-supported-in-this-environment'
+      ) {
+        await signInWithRedirect(this.auth, provider);
+        return null;
+      }
+      throw new Error(mapFirebaseAuthError(err));
+    }
   }
 
   async signOutFromGoogle(): Promise<void> {

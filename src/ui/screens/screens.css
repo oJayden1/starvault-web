@@ -108,12 +108,37 @@
   font-weight: 600;
 }
 
+@media (max-width: 520px) {
+  .sv-search-bar {
+    gap: 4px;
+    padding: 4px 6px 4px 12px;
+  }
+  .sv-search-action-btn {
+    width: 30px;
+    height: 30px;
+  }
+  .sv-search-mode-pill {
+    padding: 6px 9px;
+    font-size: 11px;
+  }
+}
+
 /* Filter Row & Dropdown */
-.sv-filter-strip {
+.sv-filter-bar {
   display: flex;
   align-items: center;
   gap: 8px;
   padding: 4px 16px 8px;
+  position: relative;
+  z-index: 20;
+}
+
+.sv-filter-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
   overflow-x: auto;
   scrollbar-width: none;
 }

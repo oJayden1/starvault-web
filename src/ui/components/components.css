@@ -126,6 +126,7 @@
   flex-direction: column;
   gap: 6px;
   width: 100%;
+  min-width: 0;
 }
 
 .sv-divider {
@@ -328,8 +329,9 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: 40px;
+  height: 40px;
+  margin: -6px -8px -6px 0;
   padding: 0;
   border: none;
   border-radius: var(--md-sys-shape-corner-full);
@@ -338,6 +340,12 @@
   opacity: 0;
   transition: opacity var(--motion-fast), color var(--motion-fast),
     background-color var(--motion-fast);
+}
+
+@media (hover: none) {
+  .sv-repo-select-btn {
+    opacity: 0.85;
+  }
 }
 
 .sv-repo-card:hover .sv-repo-select-btn,

@@ -57,8 +57,20 @@ export class BrowserJsonStorage {
   }
 
   write<T>(key: string, value: T): void {
-    const encoded = JSON.stringify(value, null, 2);
-    this.backend.setItem(key, encoded);
+    const encoded = JSON.stringify(value);
+    try {
+      this.backend.setItem(key, encoded);
+    } catch (err) {
+      const isQuota =
+        err instanceof DOMException &&
+        (err.name === 'QuotaExceededError' || err.name === 'NS_ERROR_DOM_QUOTA_REACHED');
+      if (isQuota) {
+        throw new Error(
+          'Browser storage quota exceeded — export a JSON backup and clear local cache if needed.',
+        );
+      }
+      throw err;
+    }
   }
 
   remove(key: string): void {

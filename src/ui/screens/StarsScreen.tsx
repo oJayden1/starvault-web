@@ -242,7 +242,7 @@ export const StarsScreen: React.FC<StarsScreenProps> = ({
 
       {/* Filter Chips Strip or AI Results Header */}
       {!showingAiResults ? (
-        <div className="sv-filter-strip" role="toolbar" aria-label="Filter and sort">
+        <div className="sv-filter-bar" role="toolbar" aria-label="Filter and sort">
           <div className="sv-dropdown-anchor" ref={sortDropdownRef}>
             <button
               type="button"
@@ -281,6 +281,8 @@ export const StarsScreen: React.FC<StarsScreenProps> = ({
               </div>
             )}
           </div>
+
+          <div className="sv-filter-strip">
 
           <button
             type="button"
@@ -354,6 +356,7 @@ export const StarsScreen: React.FC<StarsScreenProps> = ({
               </button>
             );
           })}
+          </div>
         </div>
       ) : (
         <div className="sv-ai-results-header">

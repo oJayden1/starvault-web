@@ -82,7 +82,7 @@ function mapAiNetworkException(err: unknown): AiHttpException {
   if (err instanceof TypeError) {
     return new AiHttpException(
       0,
-      'No internet connection or unreachable endpoint',
+      'Network or browser CORS/HTTPS error — verify your connection and that the AI endpoint allows browser requests',
       err,
     );
   }
@@ -268,12 +268,12 @@ export class OpenAiCompatibleProvider implements AiProvider {
   }
 
   static resolveOpenAiEndpoint(configuredUrl: string): string {
-    const trimmed = configuredUrl.trim();
+    const trimmed = configuredUrl.trim().replace(/\/+$/, '');
     if (!trimmed) return OpenAiCompatibleProvider.DEFAULT_ENDPOINT;
     const lower = trimmed.toLowerCase();
     if (lower.endsWith('/chat/completions')) return trimmed;
-    if (lower.endsWith('/v1') || lower.endsWith('/v1/')) {
-      return `${trimmed.replace(/\/+$/, '')}/chat/completions`;
+    if (lower.endsWith('/v1')) {
+      return `${trimmed}/chat/completions`;
     }
     return trimmed;
   }
