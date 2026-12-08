@@ -3,11 +3,13 @@ import {
   AlertCircle,
   Check,
   CheckCircle2,
+  Cloud,
   DatabaseBackup,
   Download,
   Eye,
   EyeOff,
   Loader2,
+  LogOut,
   Monitor,
   Moon,
   Palette,
@@ -18,6 +20,7 @@ import {
   Sun,
   Trash2,
   Upload,
+  UserCircle,
   X,
 } from 'lucide-react';
 import {
@@ -34,6 +37,9 @@ import './screens.css';
 interface SettingsScreenProps {
   uiState: StarVaultUiState;
   onThemeModeChange: (mode: ThemeMode) => void;
+  onGoogleSignIn: () => void;
+  onCloudSyncNow: () => void;
+  onGoogleSignOut: () => void;
   onGithubPatChange: (pat: string) => void;
   onTestConnection: () => void;
   onSyncGitHub: () => void;
@@ -66,6 +72,9 @@ const THEME_OPTIONS: ReadonlyArray<{
 export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   uiState,
   onThemeModeChange,
+  onGoogleSignIn,
+  onCloudSyncNow,
+  onGoogleSignOut,
   onGithubPatChange,
   onTestConnection,
   onSyncGitHub,
@@ -158,11 +167,122 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         <header className="sv-page-header">
           <h1 className="type-headline-medium">Settings</h1>
           <p className="type-body-medium sv-text-muted">
-            Sync, BYOK AI model configuration, and local backups
+            Account sync, GitHub token, BYOK AI model, and backups
           </p>
         </header>
 
-        {/* 0. Appearance Section */}
+        {/* 0. Cloud Account & Sync (Optional Google Sign-In) */}
+        <section className="sv-settings-card">
+          <div className="sv-settings-card-header">
+            <Cloud size={20} className="sv-settings-card-icon" aria-hidden="true" />
+            <h2 className="type-title-medium">Cloud Account &amp; Sync</h2>
+          </div>
+
+          {!uiState.cloudUser ? (
+            <>
+              <p className="type-body-small sv-text-muted">
+                Sign in with Google to sync your GitHub token, AI keys, folders, tags,
+                and personal notes across devices. Everything continues working locally if
+                you stay signed out.
+              </p>
+
+              {uiState.cloudAuthError && (
+                <div
+                  className="sv-status-banner is-error"
+                  data-testid="google_auth_error"
+                >
+                  <AlertCircle size={18} />
+                  <span className="type-body-small">{uiState.cloudAuthError}</span>
+                </div>
+              )}
+
+              <button
+                type="button"
+                className="sv-btn sv-btn-primary sv-btn-full"
+                onClick={onGoogleSignIn}
+                disabled={uiState.isGoogleAuthBusy}
+                data-testid="google_sign_in_button"
+              >
+                {uiState.isGoogleAuthBusy ? (
+                  <>
+                    <Loader2 size={18} className="sv-spin" />
+                    <span>Signing in…</span>
+                  </>
+                ) : (
+                  <>
+                    <UserCircle size={18} />
+                    <span>Sign in with Google</span>
+                  </>
+                )}
+              </button>
+            </>
+          ) : (
+            <>
+              <div
+                className="sv-status-banner is-success"
+                data-testid="cloud_account_status"
+              >
+                <CheckCircle2 size={20} />
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                  <span className="type-body-medium" style={{ fontWeight: 600 }}>
+                    {uiState.cloudUser.displayName?.trim() || 'Google Account'}
+                  </span>
+                  {uiState.cloudUser.email && (
+                    <span className="type-body-small">{uiState.cloudUser.email}</span>
+                  )}
+                  <span className="type-label-small">
+                    {uiState.isCloudSyncing
+                      ? 'Syncing private preferences & organization…'
+                      : uiState.cloudLastSyncedLabel
+                        ? `Synced • ${uiState.cloudLastSyncedLabel}`
+                        : 'Private cross-device sync active'}
+                  </span>
+                </div>
+              </div>
+
+              {uiState.cloudAuthError && (
+                <div
+                  className="sv-status-banner is-error"
+                  data-testid="google_auth_error"
+                >
+                  <AlertCircle size={18} />
+                  <span className="type-body-small">{uiState.cloudAuthError}</span>
+                </div>
+              )}
+
+              <div className="sv-btn-row">
+                <button
+                  type="button"
+                  className="sv-btn sv-btn-tonal"
+                  style={{ flex: 1 }}
+                  onClick={onCloudSyncNow}
+                  disabled={uiState.isCloudSyncing || uiState.isGoogleAuthBusy}
+                  data-testid="cloud_sync_now_button"
+                >
+                  {uiState.isCloudSyncing ? (
+                    <Loader2 size={16} className="sv-spin" />
+                  ) : (
+                    <Cloud size={18} />
+                  )}
+                  <span>Sync Account</span>
+                </button>
+
+                <button
+                  type="button"
+                  className="sv-btn sv-btn-outlined"
+                  onClick={onGoogleSignOut}
+                  disabled={uiState.isGoogleAuthBusy}
+                  data-testid="google_sign_out_button"
+                >
+                  <LogOut size={18} />
+                  <span>Sign Out</span>
+                </button>
+              </div>
+            </>
+          )}
+        </section>
+
+        {/* Appearance Section */}
         <section className="sv-settings-card">
           <div className="sv-settings-card-header">
             <Palette size={20} className="sv-settings-card-icon" aria-hidden="true" />

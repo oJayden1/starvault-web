@@ -19,6 +19,7 @@ export interface StarredRepo {
   personalNote: string;
   isAiAnalyzed: boolean;
   isUnstarredOnGitHub: boolean;
+  metaUpdatedAtMillis: number;
 }
 
 export type StarredRepoInput = Pick<
@@ -47,6 +48,7 @@ export function createStarredRepo(input: StarredRepoInput): StarredRepo {
     personalNote: input.personalNote ?? '',
     isAiAnalyzed: input.isAiAnalyzed ?? false,
     isUnstarredOnGitHub: input.isUnstarredOnGitHub ?? false,
+    metaUpdatedAtMillis: input.metaUpdatedAtMillis ?? 0,
   };
 }
 
@@ -72,6 +74,17 @@ export function mergeGitHubUpdate(
     starredOrderIndex: incoming.starredOrderIndex,
     isUnstarredOnGitHub: false,
   };
+}
+
+export function hasOrganizationData(repo: StarredRepo): boolean {
+  return (
+    (repo.aiSummary !== null && repo.aiSummary.trim().length > 0) ||
+    repo.aiTags.length > 0 ||
+    repo.customTags.length > 0 ||
+    (repo.collectionId !== null && repo.collectionId.trim().length > 0) ||
+    repo.personalNote.trim().length > 0 ||
+    repo.isAiAnalyzed
+  );
 }
 
 export function getAllTags(repo: StarredRepo): string[] {
@@ -103,6 +116,7 @@ export interface CollectionFolder {
   id: string;
   name: string;
   iconName: string;
+  updatedAtMillis: number;
 }
 
 export function createCollectionFolder(
@@ -112,7 +126,19 @@ export function createCollectionFolder(
     id: input.id,
     name: input.name,
     iconName: input.iconName ?? 'folder',
+    updatedAtMillis: input.updatedAtMillis ?? 0,
   };
+}
+
+export interface CloudRepoMetaSnapshot {
+  repoId: number;
+  collectionId: string | null;
+  aiSummary: string | null;
+  aiTags: string[];
+  customTags: string[];
+  personalNote: string;
+  aiAnalyzed: boolean;
+  updatedAtMillis: number;
 }
 
 export type AiProviderType = 'GEMINI' | 'OPENAI_COMPATIBLE';
@@ -166,6 +192,8 @@ export interface VaultPreferences {
   keepUnstarredWithNotes: boolean;
   autoSyncEnabled: boolean;
   lastSyncTimestamp: number;
+  prefsUpdatedAtMillis: number;
+  cloudAutoRestoreDismissed: boolean;
   themeMode?: ThemeMode;
 }
 
@@ -182,6 +210,8 @@ export function createDefaultPreferences(
     keepUnstarredWithNotes: overrides.keepUnstarredWithNotes ?? false,
     autoSyncEnabled: overrides.autoSyncEnabled ?? true,
     lastSyncTimestamp: overrides.lastSyncTimestamp ?? 0,
+    prefsUpdatedAtMillis: overrides.prefsUpdatedAtMillis ?? 0,
+    cloudAutoRestoreDismissed: overrides.cloudAutoRestoreDismissed ?? false,
     themeMode: overrides.themeMode ?? 'system',
   };
 }
@@ -193,6 +223,8 @@ export interface VaultLibrarySnapshot {
   hasRealSyncOccurred: boolean;
   isPreviewDismissed: boolean;
   lastSyncedAt: string | null;
+  deletedCollectionIds: Record<string, number>;
+  pendingCloudRepoMeta: Record<string, CloudRepoMetaSnapshot>;
 }
 
 export function createEmptySnapshot(
@@ -205,6 +237,12 @@ export function createEmptySnapshot(
     hasRealSyncOccurred: overrides.hasRealSyncOccurred ?? false,
     isPreviewDismissed: overrides.isPreviewDismissed ?? false,
     lastSyncedAt: overrides.lastSyncedAt ?? null,
+    deletedCollectionIds: overrides.deletedCollectionIds
+      ? { ...overrides.deletedCollectionIds }
+      : {},
+    pendingCloudRepoMeta: overrides.pendingCloudRepoMeta
+      ? { ...overrides.pendingCloudRepoMeta }
+      : {},
   };
 }
 
@@ -337,6 +375,7 @@ export function parseStarredRepo(raw: unknown): StarredRepo {
     personalNote: asString(raw.personalNote, ''),
     isAiAnalyzed: asBoolean(raw.isAiAnalyzed, false),
     isUnstarredOnGitHub: asBoolean(raw.isUnstarredOnGitHub, false),
+    metaUpdatedAtMillis: asNumber(raw.metaUpdatedAtMillis, 0),
   };
 }
 
@@ -353,6 +392,7 @@ export function parseCollectionFolder(raw: unknown): CollectionFolder {
     id,
     name,
     iconName: asString(raw.iconName, 'folder') || 'folder',
+    updatedAtMillis: asNumber(raw.updatedAtMillis, 0),
   };
 }
 
@@ -372,6 +412,33 @@ export function parseVaultLibrarySnapshot(raw: unknown): VaultLibrarySnapshot {
     ? raw.collections.map(parseCollectionFolder)
     : [];
 
+  const deletedCollectionIds: Record<string, number> = {};
+  if (isRecord(raw.deletedCollectionIds)) {
+    for (const [k, v] of Object.entries(raw.deletedCollectionIds)) {
+      if (typeof v === 'number' && Number.isFinite(v)) {
+        deletedCollectionIds[k] = v;
+      }
+    }
+  }
+
+  const pendingCloudRepoMeta: Record<string, CloudRepoMetaSnapshot> = {};
+  if (isRecord(raw.pendingCloudRepoMeta)) {
+    for (const [k, v] of Object.entries(raw.pendingCloudRepoMeta)) {
+      if (isRecord(v) && typeof v.repoId === 'number') {
+        pendingCloudRepoMeta[k] = {
+          repoId: v.repoId,
+          collectionId: asNullableString(v.collectionId),
+          aiSummary: asNullableString(v.aiSummary),
+          aiTags: asStringArray(v.aiTags),
+          customTags: asStringArray(v.customTags),
+          personalNote: asString(v.personalNote, ''),
+          aiAnalyzed: asBoolean(v.aiAnalyzed, false),
+          updatedAtMillis: asNumber(v.updatedAtMillis, 0),
+        };
+      }
+    }
+  }
+
   return {
     schemaVersion: asNumber(raw.schemaVersion, 1),
     repos,
@@ -379,6 +446,8 @@ export function parseVaultLibrarySnapshot(raw: unknown): VaultLibrarySnapshot {
     hasRealSyncOccurred: asBoolean(raw.hasRealSyncOccurred, false),
     isPreviewDismissed: asBoolean(raw.isPreviewDismissed, false),
     lastSyncedAt: asNullableString(raw.lastSyncedAt),
+    deletedCollectionIds,
+    pendingCloudRepoMeta,
   };
 }
 
@@ -405,6 +474,8 @@ export function parseVaultPreferences(raw: unknown): VaultPreferences {
     keepUnstarredWithNotes: asBoolean(raw.keepUnstarredWithNotes, false),
     autoSyncEnabled: asBoolean(raw.autoSyncEnabled, true),
     lastSyncTimestamp: asNumber(raw.lastSyncTimestamp, 0),
+    prefsUpdatedAtMillis: asNumber(raw.prefsUpdatedAtMillis, 0),
+    cloudAutoRestoreDismissed: asBoolean(raw.cloudAutoRestoreDismissed, false),
     themeMode,
   };
 }

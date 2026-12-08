@@ -16,6 +16,7 @@ import {
   isSameStarsFilter,
 } from '../data/model/models';
 import { isAbortError } from '../data/remote/githubSyncClient';
+import { type CloudUserIdentity } from '../data/remote/cloud/cloudModels';
 import {
   StarVaultRepository,
   getDefaultStarVaultRepository,
@@ -55,6 +56,11 @@ export interface StarVaultUiState {
   aiSearchResults: AiSearchResultItem[] | null;
   selectedBulkRepoIds: Set<number>;
   isBulkSelectionActive: boolean;
+  cloudUser: CloudUserIdentity | null;
+  isGoogleAuthBusy: boolean;
+  isCloudSyncing: boolean;
+  cloudAuthError: string | null;
+  cloudLastSyncedLabel: string | null;
 }
 
 export interface StarVaultActions {
@@ -110,6 +116,9 @@ export interface StarVaultActions {
   loadSampleStars: () => void;
   exportLibraryJson: () => string;
   importLibraryJson: (rawJson: string) => void;
+  signInWithGoogle: () => void;
+  syncCloudAccountNow: () => void;
+  signOutFromGoogle: () => void;
 }
 
 export interface UseStarVaultViewModelReturn {
@@ -232,6 +241,14 @@ export function useStarVaultViewModel(
     () => new Set(),
   );
 
+  const [cloudUser, setCloudUser] = useState<CloudUserIdentity | null>(() =>
+    repository.currentCloudUser(),
+  );
+  const [isGoogleAuthBusy, setIsGoogleAuthBusy] = useState(false);
+  const [isCloudSyncing, setIsCloudSyncing] = useState(false);
+  const [cloudAuthError, setCloudAuthError] = useState<string | null>(null);
+  const [cloudLastSyncedLabel, setCloudLastSyncedLabel] = useState<string | null>(null);
+
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -239,6 +256,7 @@ export function useStarVaultViewModel(
   const organizeAbortRef = useRef<AbortController | null>(null);
   const aiSearchAbortRef = useRef<AbortController | null>(null);
   const autoSyncActiveRef = useRef(false);
+  const activeObservedUidRef = useRef<string | null>(null);
 
   // Refs for latest state inside callbacks without stale closures
   const stateRef = useRef({
@@ -433,6 +451,11 @@ export function useStarVaultViewModel(
       aiSearchResults: liveAiResults,
       selectedBulkRepoIds: sanitizedBulkIds,
       isBulkSelectionActive: sanitizedBulkIds.size > 0,
+      cloudUser,
+      isGoogleAuthBusy,
+      isCloudSyncing,
+      cloudAuthError,
+      cloudLastSyncedLabel,
     };
   }, [
     library,
@@ -458,6 +481,11 @@ export function useStarVaultViewModel(
     isAiSearching,
     aiSearchResults,
     selectedBulkRepoIds,
+    cloudUser,
+    isGoogleAuthBusy,
+    isCloudSyncing,
+    cloudAuthError,
+    cloudLastSyncedLabel,
   ]);
 
   // --- Actions ---
@@ -1008,6 +1036,184 @@ export function useStarVaultViewModel(
     [notifyMessage, repository],
   );
 
+  const formatCurrentTimeShort = useCallback(() => {
+    try {
+      return new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    } catch {
+      return 'just now';
+    }
+  }, []);
+
+  // Firebase Auth & real-time Firestore sync effect
+  useEffect(() => {
+    let unsubPrefs: (() => void) | null = null;
+    let unsubCols: (() => void) | null = null;
+    let unsubMeta: (() => void) | null = null;
+    let disposed = false;
+
+    const cleanupFirestore = () => {
+      unsubPrefs?.();
+      unsubCols?.();
+      unsubMeta?.();
+      unsubPrefs = null;
+      unsubCols = null;
+      unsubMeta = null;
+    };
+
+    const unsubAuth = repository.onAuthStateChange((user) => {
+      if (disposed) return;
+      if (!user) {
+        activeObservedUidRef.current = null;
+        cleanupFirestore();
+        setCloudUser(null);
+        setCloudLastSyncedLabel(null);
+        setIsCloudSyncing(false);
+        return;
+      }
+
+      setCloudUser(user);
+      if (activeObservedUidRef.current === user.uid) return;
+      activeObservedUidRef.current = user.uid;
+      cleanupFirestore();
+
+      const cloud = repository.cloudSync;
+      if (!cloud) return;
+
+      void (async () => {
+        setIsCloudSyncing(true);
+        try {
+          await repository.syncWithCloud(user.uid);
+          if (disposed || activeObservedUidRef.current !== user.uid) return;
+          setCloudAuthError(null);
+          setCloudLastSyncedLabel(formatCurrentTimeShort());
+          const latestPrefs = repository.currentPreferencesSnapshot();
+          const latestLib = repository.getLibrary();
+          if (latestPrefs.githubPat.trim() && !latestLib.hasRealSyncOccurred) {
+            syncFromGitHub(false);
+          }
+        } catch (err) {
+          if (!disposed) {
+            setCloudAuthError(
+              err instanceof Error ? err.message : 'Cloud sync failed',
+            );
+          }
+        } finally {
+          if (!disposed) setIsCloudSyncing(false);
+        }
+      })();
+
+      unsubPrefs = cloud.observePreferences(
+        user.uid,
+        (doc) => {
+          void repository.applyRemotePreferences(doc).then(() => {
+            setCloudLastSyncedLabel(formatCurrentTimeShort());
+          });
+        },
+        (err) => {
+          setCloudAuthError(err.message);
+        },
+      );
+
+      unsubCols = cloud.observeCollections(
+        user.uid,
+        (docs) => {
+          void repository.applyRemoteCollections(docs).then(() => {
+            setCloudLastSyncedLabel(formatCurrentTimeShort());
+          });
+        },
+        (err) => {
+          setCloudAuthError(err.message);
+        },
+      );
+
+      unsubMeta = cloud.observeRepoMeta(
+        user.uid,
+        (docs) => {
+          void repository.applyRemoteRepoMeta(docs).then(() => {
+            setCloudLastSyncedLabel(formatCurrentTimeShort());
+          });
+        },
+        (err) => {
+          setCloudAuthError(err.message);
+        },
+      );
+    });
+
+    return () => {
+      disposed = true;
+      cleanupFirestore();
+      unsubAuth();
+    };
+  }, [formatCurrentTimeShort, repository, syncFromGitHub]);
+
+  const signInWithGoogle = useCallback(() => {
+    const cloud = repository.cloudSync;
+    if (!cloud) {
+      notifyMessage('Cloud sync is not configured');
+      return;
+    }
+    if (isGoogleAuthBusy) return;
+    setIsGoogleAuthBusy(true);
+    setCloudAuthError(null);
+    void (async () => {
+      try {
+        const user = await cloud.signInWithGoogle();
+        notifyMessage(`Signed in as ${user.email || user.displayName || 'Google user'}`);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Google Sign-In failed';
+        setCloudAuthError(msg);
+        notifyMessage(msg);
+      } finally {
+        setIsGoogleAuthBusy(false);
+      }
+    })();
+  }, [isGoogleAuthBusy, notifyMessage, repository]);
+
+  const syncCloudAccountNow = useCallback(() => {
+    const user = cloudUser;
+    if (!user) {
+      notifyMessage('Sign in with Google first');
+      return;
+    }
+    if (isCloudSyncing) return;
+    setIsCloudSyncing(true);
+    setCloudAuthError(null);
+    void (async () => {
+      try {
+        const summary = await repository.syncWithCloud(user.uid);
+        setCloudLastSyncedLabel(formatCurrentTimeShort());
+        notifyMessage(
+          `Account synced (${summary.mergedFolders} folders, ${summary.pushedCount} updates)`,
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Cloud sync failed';
+        setCloudAuthError(msg);
+        notifyMessage(msg);
+      } finally {
+        setIsCloudSyncing(false);
+      }
+    })();
+  }, [cloudUser, formatCurrentTimeShort, isCloudSyncing, notifyMessage, repository]);
+
+  const signOutFromGoogle = useCallback(() => {
+    const cloud = repository.cloudSync;
+    if (!cloud || isGoogleAuthBusy) return;
+    setIsGoogleAuthBusy(true);
+    void (async () => {
+      try {
+        await cloud.signOutFromGoogle();
+        await repository.resetCloudSyncStateOnSignOut();
+        setCloudAuthError(null);
+        setCloudLastSyncedLabel(null);
+        notifyMessage('Signed out of Google account');
+      } catch (err) {
+        notifyMessage(err instanceof Error ? err.message : 'Sign out failed');
+      } finally {
+        setIsGoogleAuthBusy(false);
+      }
+    })();
+  }, [isGoogleAuthBusy, notifyMessage, repository]);
+
   const actions: StarVaultActions = useMemo(
     () => ({
       onSearchQueryChange,
@@ -1054,6 +1260,9 @@ export function useStarVaultViewModel(
       loadSampleStars,
       exportLibraryJson,
       importLibraryJson,
+      signInWithGoogle,
+      syncCloudAccountNow,
+      signOutFromGoogle,
     }),
     [
       onSearchQueryChange,
@@ -1100,6 +1309,9 @@ export function useStarVaultViewModel(
       loadSampleStars,
       exportLibraryJson,
       importLibraryJson,
+      signInWithGoogle,
+      syncCloudAccountNow,
+      signOutFromGoogle,
     ],
   );
 

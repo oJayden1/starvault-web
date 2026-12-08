@@ -202,6 +202,9 @@ export const StarVaultApp: React.FC = () => {
               onTestConnection={actions.testGitHubConnection}
               onSyncGitHub={() => actions.syncFromGitHub(false)}
               onCancelSync={actions.cancelSync}
+              onGoogleSignIn={actions.signInWithGoogle}
+              onCloudSyncNow={actions.syncCloudAccountNow}
+              onGoogleSignOut={actions.signOutFromGoogle}
               onAutoSyncEnabledChange={actions.updateAutoSyncEnabled}
               onKeepUnstarredWithNotesChange={
                 actions.updateKeepUnstarredWithNotes

@@ -3,6 +3,7 @@ import { createInMemoryStorage } from '../data/local/browserJsonStorage';
 import { SampleStarsProvider } from '../data/local/sampleStarsProvider';
 import {
   createCollectionFolder,
+  createDefaultPreferences,
   createEmptySnapshot,
   createStarredRepo,
   mergeGitHubUpdate,
@@ -12,6 +13,8 @@ import {
 import { GitHubSyncClient } from '../data/remote/githubSyncClient';
 import { AiJsonParser } from '../data/remote/ai/aiJsonParser';
 import { OpenAiCompatibleProvider } from '../data/remote/ai/aiProvider';
+import { CloudPayloadMapper } from '../data/remote/cloud/cloudModels';
+import { CloudMergeEngine } from '../data/repository/cloudMergeEngine';
 import { StarVaultRepository } from '../data/repository/starVaultRepository';
 
 function encodeBase64Utf8(text: string): string {
@@ -479,5 +482,182 @@ describe('StarVaultDataTest (1:1 parity with Android StarVaultDataTest.kt)', () 
     );
     repo.dispose();
     repo2.dispose();
+  });
+
+  it('cloudMergePreferences_mergesTokensNonDestructivelyAndPreservesLocalSyncTimestamp', () => {
+    const local = createDefaultPreferences({
+      githubPat: 'ghp_local_only',
+      aiProvider: 'GEMINI',
+      aiApiKey: '',
+      aiModelId: 'gemini-3.5-flash-lite',
+      lastSyncTimestamp: 99_999,
+      prefsUpdatedAtMillis: 1_000,
+    });
+    const cloud = {
+      id: 'preferences',
+      userId: 'uid_1',
+      githubPat: '',
+      aiProvider: 'OPENAI_COMPATIBLE',
+      aiApiKey: 'sk-cloud-key',
+      aiModelId: 'gpt-4o-mini',
+      customBaseUrl: 'https://openrouter.ai/api/v1/chat/completions',
+      keepUnstarredWithNotes: true,
+      autoSyncEnabled: false,
+      prefsUpdatedAtMillis: 2_000,
+    };
+
+    const result = CloudMergeEngine.mergePreferences(local, cloud);
+    expect(result.shouldPushToCloud).toBe(true);
+    expect(result.merged.githubPat).toBe('ghp_local_only');
+    expect(result.merged.aiApiKey).toBe('sk-cloud-key');
+    expect(result.merged.aiProvider).toBe('OPENAI_COMPATIBLE');
+    expect(result.merged.aiModelId).toBe('gpt-4o-mini');
+    expect(result.merged.keepUnstarredWithNotes).toBe(true);
+    expect(result.merged.autoSyncEnabled).toBe(false);
+    expect(result.merged.lastSyncTimestamp).toBe(99_999);
+    expect(result.merged.prefsUpdatedAtMillis).toBe(2_000);
+  });
+
+  it('cloudMergeLibrary_unionsTagsNotesFoldersAndOverlaysPendingMetaOnGitHubSync', () => {
+    const localFolder = createCollectionFolder({
+      id: 'col_local',
+      name: 'Local Only',
+      iconName: 'folder',
+      updatedAtMillis: 1_500,
+    });
+    const localRepo = createStarredRepo({
+      id: 101,
+      fullName: 'kotlin/compose',
+      name: 'compose',
+      owner: 'kotlin',
+      htmlUrl: 'https://github.com/kotlin/compose',
+      customTags: ['Android', 'ui'],
+      personalNote: 'Local note',
+      metaUpdatedAtMillis: 1_500,
+    });
+    const localSnap = createEmptySnapshot({
+      repos: [localRepo],
+      collections: [localFolder],
+      hasRealSyncOccurred: true,
+      isPreviewDismissed: true,
+      deletedCollectionIds: { col_old: 3_000 },
+    });
+
+    const cloudFolders = [
+      {
+        id: 'col_cloud',
+        userId: 'uid_1',
+        name: 'Cloud AI',
+        iconName: 'auto_awesome',
+        deleted: false,
+        clientUpdatedAtMillis: 2_000,
+      },
+      {
+        id: 'col_old',
+        userId: 'uid_1',
+        name: 'Old Folder',
+        iconName: 'folder',
+        deleted: false,
+        clientUpdatedAtMillis: 1_000,
+      },
+    ];
+    const cloudMeta = [
+      {
+        id: '101',
+        userId: 'uid_1',
+        collectionId: 'col_cloud',
+        aiSummary: 'Compose toolkit',
+        aiTags: ['compose', 'kotlin'],
+        customTags: ['ui', 'jetpack'],
+        personalNote: '',
+        aiAnalyzed: true,
+        clientUpdatedAtMillis: 2_000,
+      },
+      {
+        id: '202',
+        userId: 'uid_1',
+        collectionId: 'col_cloud',
+        aiSummary: 'Pending repo summary',
+        aiTags: ['ai'],
+        customTags: ['saved-on-other-device'],
+        personalNote: 'Sync me when GitHub stars arrive',
+        aiAnalyzed: true,
+        clientUpdatedAtMillis: 2_500,
+      },
+    ];
+
+    const mergedResult = CloudMergeEngine.mergeLibraryWithCloud(
+      localSnap,
+      cloudFolders,
+      cloudMeta,
+      'INITIAL_MERGE',
+    );
+
+    expect(mergedResult.mergedSnapshot.collections.map((c) => c.id)).toEqual([
+      'col_cloud',
+      'col_local',
+    ]);
+    expect(mergedResult.deletedTombstonesToPush).toHaveProperty('col_old');
+    expect(mergedResult.foldersToPush.map((f) => f.id)).toEqual(['col_local']);
+
+    const repo101 = mergedResult.mergedSnapshot.repos.find((r) => r.id === 101)!;
+    expect(repo101.customTags).toEqual(['Android', 'ui', 'jetpack']);
+    expect(repo101.aiTags).toEqual(['compose', 'kotlin']);
+    expect(repo101.personalNote).toBe('Local note');
+    expect(repo101.aiSummary).toBe('Compose toolkit');
+    expect(repo101.collectionId).toBe('col_cloud');
+    expect(repo101.isAiAnalyzed).toBe(true);
+
+    expect(mergedResult.mergedSnapshot.pendingCloudRepoMeta['202']).toBeDefined();
+    const { snapshot: afterGitHubSync } = StarVaultRepository.mergeSyncedRepos(
+      mergedResult.mergedSnapshot,
+      [
+        createStarredRepo({
+          id: 101,
+          fullName: 'kotlin/compose',
+          name: 'compose',
+          owner: 'kotlin',
+          htmlUrl: 'https://github.com/kotlin/compose',
+        }),
+        createStarredRepo({
+          id: 202,
+          fullName: 'ai/toolkit',
+          name: 'toolkit',
+          owner: 'ai',
+          htmlUrl: 'https://github.com/ai/toolkit',
+        }),
+      ],
+      false,
+      '2026-12-08T20:00:00Z',
+    );
+    const synced202 = afterGitHubSync.repos.find((r) => r.id === 202)!;
+    expect(synced202.aiSummary).toBe('Pending repo summary');
+    expect(synced202.personalNote).toBe('Sync me when GitHub stars arrive');
+    expect(synced202.collectionId).toBe('col_cloud');
+    expect(Object.keys(afterGitHubSync.pendingCloudRepoMeta)).toHaveLength(0);
+  });
+
+  it('cloudPayloadMapper_neverIncludesDocumentIdOrNullValues', () => {
+    const repo = createStarredRepo({
+      id: 777,
+      fullName: 'user/repo',
+      name: 'repo',
+      owner: 'user',
+      htmlUrl: 'https://github.com/user/repo',
+      collectionId: null,
+      aiSummary: null,
+      aiTags: ['a', 'b'],
+      customTags: ['c'],
+      personalNote: 'note',
+      isAiAnalyzed: true,
+      metaUpdatedAtMillis: 1234,
+    });
+    const createMap = CloudPayloadMapper.repoMetaCreateMap('uid_abc', repo);
+    expect('id' in createMap).toBe(false);
+    expect('collectionId' in createMap).toBe(false);
+    expect('aiSummary' in createMap).toBe(false);
+    expect('isAiAnalyzed' in createMap).toBe(false);
+    expect('aiAnalyzed' in createMap).toBe(true);
+    expect(createMap.userId).toBe('uid_abc');
   });
 });

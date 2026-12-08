@@ -15,6 +15,14 @@ import {
 import { GitHubSyncClient, isAbortError } from '../remote/githubSyncClient';
 import { type BatchRepoAiItem } from '../remote/ai/aiJsonParser';
 import { StarVaultAiService } from '../remote/ai/starVaultAiService';
+import {
+  type CloudCollectionDoc,
+  type CloudPreferencesDoc,
+  type CloudRepoMetaDoc,
+  type CloudUserIdentity,
+} from '../remote/cloud/cloudModels';
+import { CloudSyncRepository } from '../remote/cloud/cloudSyncRepository';
+import { CloudMergeEngine } from './cloudMergeEngine';
 
 export interface SyncSummary {
   syncedCount: number;
@@ -30,6 +38,12 @@ export interface DeltaSyncSummary {
 export interface OrganizeSummary {
   analyzedCount: number;
   totalAttempted: number;
+}
+
+export interface CloudSyncSummary {
+  mergedFolders: number;
+  mergedRepoMetaCount: number;
+  pushedCount: number;
 }
 
 class AsyncMutex {
@@ -97,6 +111,7 @@ export interface StarVaultRepositoryOptions {
   aiService?: StarVaultAiService;
   clockMillis?: () => number;
   batchDelayMs?: number;
+  cloudSync?: CloudSyncRepository | null;
 }
 
 export class StarVaultRepository {
@@ -108,6 +123,7 @@ export class StarVaultRepository {
   private readonly aiService: StarVaultAiService;
   private readonly clockMillis: () => number;
   private readonly batchDelayMs: number;
+  readonly cloudSync: CloudSyncRepository | null;
 
   private readonly mutex = new AsyncMutex();
   private syncInProgress = false;
@@ -123,6 +139,10 @@ export class StarVaultRepository {
     this.aiService = options.aiService ?? new StarVaultAiService();
     this.clockMillis = options.clockMillis ?? (() => Date.now());
     this.batchDelayMs = options.batchDelayMs ?? 1_000;
+    this.cloudSync =
+      options.cloudSync !== undefined
+        ? options.cloudSync
+        : CloudSyncRepository.createOrNull();
 
     this.librarySnapshot = this.loadInitialLibrary();
     this.preferencesSnapshot = this.loadInitialPreferences();
@@ -226,11 +246,204 @@ export class StarVaultRepository {
     });
   }
 
+  onAuthStateChange(cb: (user: CloudUserIdentity | null) => void): () => void {
+    return this.cloudSync ? this.cloudSync.onAuthStateChange(cb) : () => {};
+  }
+
+  currentCloudUser(): CloudUserIdentity | null {
+    return this.cloudSync?.currentUserIdentity() ?? null;
+  }
+
+  private activeCloudUid(): string | null {
+    return this.cloudSync?.currentUserIdentity()?.uid ?? null;
+  }
+
+  private pushPreferencesIfSignedIn(prefs: VaultPreferences): void {
+    const uid = this.activeCloudUid();
+    if (!uid || !this.cloudSync) return;
+    void this.cloudSync.upsertPreferences(uid, prefs).catch(() => {});
+  }
+
+  private pushRepoMetaIfSignedIn(repo: StarredRepo): void {
+    const uid = this.activeCloudUid();
+    if (!uid || !this.cloudSync) return;
+    void this.cloudSync.upsertRepoMeta(uid, repo).catch(() => {});
+  }
+
+  private pushRepoMetaListIfSignedIn(repos: readonly StarredRepo[]): void {
+    const uid = this.activeCloudUid();
+    if (!uid || !this.cloudSync || repos.length === 0) return;
+    void (async () => {
+      for (const repo of repos) {
+        await this.cloudSync?.upsertRepoMeta(uid, repo).catch(() => {});
+      }
+    })();
+  }
+
+  private pushCollectionIfSignedIn(
+    folder: CollectionFolder,
+    deleted = false,
+    deletedAtMillis = folder.updatedAtMillis,
+  ): void {
+    const uid = this.activeCloudUid();
+    if (!uid || !this.cloudSync) return;
+    void this.cloudSync
+      .upsertCollection(uid, folder, deleted, deletedAtMillis)
+      .catch(() => {});
+  }
+
   async updatePreferences(
     transform: (prefs: VaultPreferences) => VaultPreferences,
+    syncToCloud = true,
   ): Promise<void> {
+    const now = this.clockMillis();
+    let saved: VaultPreferences | null = null;
     await this.mutex.runExclusive(() => {
-      this.writePreferencesLocked(transform(this.preferencesSnapshot));
+      const current = this.preferencesSnapshot;
+      const next = transform(current);
+      const changed = JSON.stringify(next) !== JSON.stringify(current);
+      const finalPrefs =
+        syncToCloud && changed
+          ? { ...next, prefsUpdatedAtMillis: Math.max(now, next.prefsUpdatedAtMillis) }
+          : next;
+      this.writePreferencesLocked(finalPrefs);
+      saved = finalPrefs;
+    });
+    if (syncToCloud && saved) {
+      this.pushPreferencesIfSignedIn(saved);
+    }
+  }
+
+  async syncWithCloud(userId: string): Promise<CloudSyncSummary> {
+    if (!this.cloudSync) {
+      throw new Error('Cloud sync not configured');
+    }
+    const bundle = await this.cloudSync.fetchCloudBundle(userId);
+    const { prefsToPush, libMerge } = await this.mutex.runExclusive(() => {
+      const prefsMerge = CloudMergeEngine.mergePreferences(
+        this.preferencesSnapshot,
+        bundle.preferences,
+      );
+      this.writePreferencesLocked(prefsMerge.merged);
+
+      const libMergeResult = CloudMergeEngine.mergeLibraryWithCloud(
+        this.librarySnapshot,
+        bundle.collections,
+        bundle.repoMeta,
+        'INITIAL_MERGE',
+      );
+      this.writeLibraryLocked(libMergeResult.mergedSnapshot);
+
+      return {
+        prefsToPush: prefsMerge.shouldPushToCloud ? prefsMerge.merged : null,
+        libMerge: libMergeResult,
+      };
+    });
+
+    let pushedOps = 0;
+    if (prefsToPush) {
+      await this.cloudSync.upsertPreferences(
+        userId,
+        prefsToPush,
+        bundle.preferences !== null,
+      );
+      pushedOps++;
+    }
+
+    if (
+      libMerge.foldersToPush.length > 0 ||
+      Object.keys(libMerge.deletedTombstonesToPush).length > 0
+    ) {
+      await this.cloudSync.pushCollectionsBatch(
+        userId,
+        libMerge.foldersToPush,
+        libMerge.deletedTombstonesToPush,
+        libMerge.existingRemoteCollectionIds,
+      );
+      pushedOps +=
+        libMerge.foldersToPush.length +
+        Object.keys(libMerge.deletedTombstonesToPush).length;
+    }
+
+    if (libMerge.reposToPush.length > 0) {
+      await this.cloudSync.pushRepoMetaBatch(
+        userId,
+        libMerge.reposToPush,
+        libMerge.existingRemoteRepoMetaIds,
+      );
+      pushedOps += libMerge.reposToPush.length;
+    }
+
+    return {
+      mergedFolders: libMerge.mergedSnapshot.collections.length,
+      mergedRepoMetaCount: bundle.repoMeta.length,
+      pushedCount: pushedOps,
+    };
+  }
+
+  async applyRemotePreferences(cloudDoc: CloudPreferencesDoc | null): Promise<void> {
+    if (!cloudDoc) return;
+    await this.mutex.runExclusive(() => {
+      const current = this.preferencesSnapshot;
+      if (cloudDoc.prefsUpdatedAtMillis > current.prefsUpdatedAtMillis) {
+        const provider =
+          cloudDoc.aiProvider === 'OPENAI_COMPATIBLE' ? 'OPENAI_COMPATIBLE' : 'GEMINI';
+        const updated: VaultPreferences = {
+          ...current,
+          githubPat: cloudDoc.githubPat,
+          aiProvider: provider,
+          aiApiKey: cloudDoc.aiApiKey,
+          aiModelId: cloudDoc.aiModelId || current.aiModelId,
+          customBaseUrl: cloudDoc.customBaseUrl || current.customBaseUrl,
+          keepUnstarredWithNotes: cloudDoc.keepUnstarredWithNotes,
+          autoSyncEnabled: cloudDoc.autoSyncEnabled,
+          prefsUpdatedAtMillis: cloudDoc.prefsUpdatedAtMillis,
+        };
+        this.writePreferencesLocked(updated);
+      }
+    });
+  }
+
+  async applyRemoteCollections(cloudCols: readonly CloudCollectionDoc[]): Promise<void> {
+    await this.mutex.runExclusive(() => {
+      const merge = CloudMergeEngine.mergeLibraryWithCloud(
+        this.librarySnapshot,
+        cloudCols,
+        [],
+        'LIVE_REMOTE_UPDATE',
+      );
+      if (
+        JSON.stringify(merge.mergedSnapshot) !== JSON.stringify(this.librarySnapshot)
+      ) {
+        this.writeLibraryLocked(merge.mergedSnapshot);
+      }
+    });
+  }
+
+  async applyRemoteRepoMeta(cloudMeta: readonly CloudRepoMetaDoc[]): Promise<void> {
+    await this.mutex.runExclusive(() => {
+      const merge = CloudMergeEngine.mergeLibraryWithCloud(
+        this.librarySnapshot,
+        [],
+        cloudMeta,
+        'LIVE_REMOTE_UPDATE',
+      );
+      if (
+        JSON.stringify(merge.mergedSnapshot) !== JSON.stringify(this.librarySnapshot)
+      ) {
+        this.writeLibraryLocked(merge.mergedSnapshot);
+      }
+    });
+  }
+
+  async resetCloudSyncStateOnSignOut(): Promise<void> {
+    await this.mutex.runExclusive(() => {
+      if (Object.keys(this.librarySnapshot.pendingCloudRepoMeta).length > 0) {
+        this.writeLibraryLocked({
+          ...this.librarySnapshot,
+          pendingCloudRepoMeta: {},
+        });
+      }
     });
   }
 
@@ -277,17 +490,25 @@ export class StarVaultRepository {
   }
 
   async updatePersonalNote(repoId: number, note: string): Promise<void> {
+    const now = this.clockMillis();
+    let updatedRepo: StarredRepo | null = null;
     await this.updateLibrary((snap) => ({
       ...snap,
-      repos: snap.repos.map((repo) =>
-        repo.id === repoId ? { ...repo, personalNote: note } : repo,
-      ),
+      repos: snap.repos.map((repo) => {
+        if (repo.id !== repoId) return repo;
+        const next = { ...repo, personalNote: note, metaUpdatedAtMillis: now };
+        updatedRepo = next;
+        return next;
+      }),
     }));
+    if (updatedRepo) this.pushRepoMetaIfSignedIn(updatedRepo);
   }
 
   async addCustomTag(repoId: number, rawTag: string): Promise<void> {
     const cleaned = rawTag.trim().replace(/^#/, '').trim();
     if (!cleaned) return;
+    const now = this.clockMillis();
+    let updatedRepo: StarredRepo | null = null;
     await this.updateLibrary((snap) => ({
       ...snap,
       repos: snap.repos.map((repo) => {
@@ -296,33 +517,52 @@ export class StarVaultRepository {
           (t) => t.toLowerCase() === cleaned.toLowerCase(),
         );
         if (exists) return repo;
-        return { ...repo, customTags: [...repo.customTags, cleaned] };
+        const next = {
+          ...repo,
+          customTags: [...repo.customTags, cleaned],
+          metaUpdatedAtMillis: now,
+        };
+        updatedRepo = next;
+        return next;
       }),
     }));
+    if (updatedRepo) this.pushRepoMetaIfSignedIn(updatedRepo);
   }
 
   async removeTag(repoId: number, tag: string): Promise<void> {
     const targetLower = tag.toLowerCase();
+    const now = this.clockMillis();
+    let updatedRepo: StarredRepo | null = null;
     await this.updateLibrary((snap) => ({
       ...snap,
       repos: snap.repos.map((repo) => {
         if (repo.id !== repoId) return repo;
-        return {
+        const next = {
           ...repo,
           customTags: repo.customTags.filter((t) => t.toLowerCase() !== targetLower),
           aiTags: repo.aiTags.filter((t) => t.toLowerCase() !== targetLower),
+          metaUpdatedAtMillis: now,
         };
+        updatedRepo = next;
+        return next;
       }),
     }));
+    if (updatedRepo) this.pushRepoMetaIfSignedIn(updatedRepo);
   }
 
   async assignCollection(repoId: number, collectionId: string | null): Promise<void> {
+    const now = this.clockMillis();
+    let updatedRepo: StarredRepo | null = null;
     await this.updateLibrary((snap) => ({
       ...snap,
-      repos: snap.repos.map((repo) =>
-        repo.id === repoId ? { ...repo, collectionId } : repo,
-      ),
+      repos: snap.repos.map((repo) => {
+        if (repo.id !== repoId) return repo;
+        const next = { ...repo, collectionId, metaUpdatedAtMillis: now };
+        updatedRepo = next;
+        return next;
+      }),
     }));
+    if (updatedRepo) this.pushRepoMetaIfSignedIn(updatedRepo);
   }
 
   async createCollection(
@@ -332,21 +572,33 @@ export class StarVaultRepository {
   ): Promise<CollectionFolder | null> {
     const trimmed = name.trim();
     if (!trimmed) return null;
+    const now = this.clockMillis();
     const created: CollectionFolder = {
       id: `col_${generateShortId()}`,
       name: trimmed,
       iconName: iconName || 'folder',
+      updatedAtMillis: now,
     };
+    let updatedRepo: StarredRepo | null = null;
     await this.updateLibrary((snap) => ({
       ...snap,
       collections: [...snap.collections, created],
       repos:
         assignToRepoId !== null
-          ? snap.repos.map((repo) =>
-              repo.id === assignToRepoId ? { ...repo, collectionId: created.id } : repo,
-            )
+          ? snap.repos.map((repo) => {
+              if (repo.id !== assignToRepoId) return repo;
+              const next = {
+                ...repo,
+                collectionId: created.id,
+                metaUpdatedAtMillis: now,
+              };
+              updatedRepo = next;
+              return next;
+            })
           : snap.repos,
     }));
+    this.pushCollectionIfSignedIn(created);
+    if (updatedRepo) this.pushRepoMetaIfSignedIn(updatedRepo);
     return created;
   }
 
@@ -357,24 +609,47 @@ export class StarVaultRepository {
   ): Promise<void> {
     const trimmed = newName.trim();
     if (!trimmed) return;
+    const now = this.clockMillis();
+    let updatedFolder: CollectionFolder | null = null;
     await this.updateLibrary((snap) => ({
       ...snap,
-      collections: snap.collections.map((col) =>
-        col.id === collectionId
-          ? { ...col, name: trimmed, iconName: newIconName }
-          : col,
-      ),
+      collections: snap.collections.map((col) => {
+        if (col.id !== collectionId) return col;
+        const next = {
+          ...col,
+          name: trimmed,
+          iconName: newIconName,
+          updatedAtMillis: now,
+        };
+        updatedFolder = next;
+        return next;
+      }),
     }));
+    if (updatedFolder) this.pushCollectionIfSignedIn(updatedFolder);
   }
 
   async deleteCollection(collectionId: string): Promise<void> {
-    await this.updateLibrary((snap) => ({
-      ...snap,
-      collections: snap.collections.filter((col) => col.id !== collectionId),
-      repos: snap.repos.map((repo) =>
-        repo.collectionId === collectionId ? { ...repo, collectionId: null } : repo,
-      ),
-    }));
+    const now = this.clockMillis();
+    let removedFolder: CollectionFolder | null = null;
+    const affectedRepos: StarredRepo[] = [];
+    await this.updateLibrary((snap) => {
+      removedFolder = snap.collections.find((c) => c.id === collectionId) ?? null;
+      return {
+        ...snap,
+        collections: snap.collections.filter((col) => col.id !== collectionId),
+        deletedCollectionIds: { ...snap.deletedCollectionIds, [collectionId]: now },
+        repos: snap.repos.map((repo) => {
+          if (repo.collectionId !== collectionId) return repo;
+          const next = { ...repo, collectionId: null, metaUpdatedAtMillis: now };
+          affectedRepos.push(next);
+          return next;
+        }),
+      };
+    });
+    if (removedFolder) {
+      this.pushCollectionIfSignedIn(removedFolder, true, now);
+    }
+    this.pushRepoMetaListIfSignedIn(affectedRepos);
   }
 
   async bulkAssignCollection(
@@ -382,26 +657,41 @@ export class StarVaultRepository {
     collectionId: string | null,
   ): Promise<void> {
     if (repoIds.size === 0) return;
+    const now = this.clockMillis();
+    const affectedRepos: StarredRepo[] = [];
     await this.updateLibrary((snap) => ({
       ...snap,
-      repos: snap.repos.map((repo) =>
-        repoIds.has(repo.id) ? { ...repo, collectionId } : repo,
-      ),
+      repos: snap.repos.map((repo) => {
+        if (!repoIds.has(repo.id)) return repo;
+        const next = { ...repo, collectionId, metaUpdatedAtMillis: now };
+        affectedRepos.push(next);
+        return next;
+      }),
     }));
+    this.pushRepoMetaListIfSignedIn(affectedRepos);
   }
 
   async bulkAddTag(repoIds: ReadonlySet<number>, rawTag: string): Promise<void> {
     const cleaned = rawTag.trim().replace(/^#/, '').trim().toLowerCase();
     if (repoIds.size === 0 || !cleaned) return;
+    const now = this.clockMillis();
+    const affectedRepos: StarredRepo[] = [];
     await this.updateLibrary((snap) => ({
       ...snap,
       repos: snap.repos.map((repo) => {
         if (!repoIds.has(repo.id)) return repo;
         const exists = getAllTags(repo).some((t) => t.toLowerCase() === cleaned);
         if (exists) return repo;
-        return { ...repo, customTags: [...repo.customTags, cleaned] };
+        const next = {
+          ...repo,
+          customTags: [...repo.customTags, cleaned],
+          metaUpdatedAtMillis: now,
+        };
+        affectedRepos.push(next);
+        return next;
       }),
     }));
+    this.pushRepoMetaListIfSignedIn(affectedRepos);
   }
 
   async resetAllAiAnalysisFlags(): Promise<void> {
@@ -419,10 +709,13 @@ export class StarVaultRepository {
       isPreviewDismissed: true,
       lastSyncedAt: null,
     }));
-    await this.updatePreferences((prefs) => ({
-      ...prefs,
-      lastSyncTimestamp: 0,
-    }));
+    await this.updatePreferences(
+      (prefs) => ({
+        ...prefs,
+        lastSyncTimestamp: 0,
+      }),
+      false,
+    );
   }
 
   async testGitHubConnection(signal?: AbortSignal): Promise<string> {
@@ -472,6 +765,7 @@ export class StarVaultRepository {
       signal,
     );
 
+    const now = this.clockMillis();
     let updatedRepo: StarredRepo = repo;
     await this.updateLibrary((snap) => ({
       ...snap,
@@ -482,11 +776,13 @@ export class StarVaultRepository {
           aiSummary: parsed.summary || item.aiSummary,
           aiTags: parsed.tags,
           isAiAnalyzed: true,
+          metaUpdatedAtMillis: now,
         };
         return updatedRepo;
       }),
     }));
 
+    this.pushRepoMetaIfSignedIn(updatedRepo);
     return updatedRepo;
   }
 
@@ -554,22 +850,28 @@ export class StarVaultRepository {
       );
 
       if (parsedItems.length > 0) {
+        const now = this.clockMillis();
         const byId = new Map<number, BatchRepoAiItem>(
           parsedItems.map((item) => [item.id, item]),
         );
+        const updatedBatchRepos: StarredRepo[] = [];
         await this.updateLibrary((snap) => ({
           ...snap,
           repos: snap.repos.map((repo) => {
             const item = byId.get(repo.id);
             if (!item) return repo;
-            return {
+            const next: StarredRepo = {
               ...repo,
               aiSummary: item.summary || repo.aiSummary,
               aiTags: item.tags,
               isAiAnalyzed: true,
+              metaUpdatedAtMillis: now,
             };
+            updatedBatchRepos.push(next);
+            return next;
           }),
         }));
+        this.pushRepoMetaListIfSignedIn(updatedBatchRepos);
         succeededCount += parsedItems.length;
       }
 
@@ -656,22 +958,28 @@ export class StarVaultRepository {
       }
 
       if (parsedItems.length > 0) {
+        const now = this.clockMillis();
         const byId = new Map<number, BatchRepoAiItem>(
           parsedItems.map((item) => [item.id, item]),
         );
+        const updatedBatchRepos: StarredRepo[] = [];
         await this.updateLibrary((snap) => ({
           ...snap,
           repos: snap.repos.map((repo) => {
             const item = byId.get(repo.id);
             if (!item) return repo;
-            return {
+            const next: StarredRepo = {
               ...repo,
               aiSummary: item.summary || repo.aiSummary,
               aiTags: item.tags,
               isAiAnalyzed: true,
+              metaUpdatedAtMillis: now,
             };
+            updatedBatchRepos.push(next);
+            return next;
           }),
         }));
+        this.pushRepoMetaListIfSignedIn(updatedBatchRepos);
         succeededCount += parsedItems.length;
       }
 
@@ -811,7 +1119,11 @@ export class StarVaultRepository {
   }
 
   async loadSampleStars(): Promise<void> {
-    await this.updateLibrary(() => SampleStarsProvider.initialSnapshot());
+    await this.updateLibrary((snap) => ({
+      ...SampleStarsProvider.initialSnapshot(),
+      pendingCloudRepoMeta: snap.pendingCloudRepoMeta,
+      deletedCollectionIds: snap.deletedCollectionIds,
+    }));
   }
 
   exportLibraryJson(): string {
@@ -820,7 +1132,7 @@ export class StarVaultRepository {
 
   async importLibraryJson(rawJson: string): Promise<number> {
     const imported = this.storage.parse(rawJson, parseVaultLibrarySnapshot);
-    return this.mutex.runExclusive(() => {
+    const count = await this.mutex.runExclusive(() => {
       const merged = StarVaultRepository.mergeImportedBackup(
         this.librarySnapshot,
         imported,
@@ -828,6 +1140,11 @@ export class StarVaultRepository {
       this.writeLibraryLocked(merged);
       return merged.repos.length;
     });
+    const uid = this.activeCloudUid();
+    if (uid && this.cloudSync) {
+      void this.syncWithCloud(uid).catch(() => {});
+    }
+    return count;
   }
 
   private currentIsoTimestamp(): string {
@@ -881,6 +1198,10 @@ export class StarVaultRepository {
             ? backup.personalNote
             : repo.personalNote,
         isAiAnalyzed: repo.isAiAnalyzed || backup.isAiAnalyzed,
+        metaUpdatedAtMillis: Math.max(
+          repo.metaUpdatedAtMillis,
+          backup.metaUpdatedAtMillis,
+        ),
       };
     });
 
@@ -902,6 +1223,7 @@ export class StarVaultRepository {
       ? currentSnapshot.repos
       : [];
 
+    const pendingMap = { ...currentSnapshot.pendingCloudRepoMeta };
     const existingIds = new Set<number>(existingRealRepos.map((r) => r.id));
     const seenNew = new Set<number>();
     const uniqueNew: StarredRepo[] = [];
@@ -909,8 +1231,12 @@ export class StarVaultRepository {
     for (const repo of newRepos) {
       if (!existingIds.has(repo.id) && !seenNew.has(repo.id)) {
         seenNew.add(repo.id);
+        const key = String(repo.id);
+        const pending = pendingMap[key];
+        delete pendingMap[key];
+        const overlaid = CloudMergeEngine.applyPendingMetaToRepo(repo, pending);
         uniqueNew.push({
-          ...repo,
+          ...overlaid,
           starredOrderIndex: uniqueNew.length,
         });
       }
@@ -930,6 +1256,7 @@ export class StarVaultRepository {
       hasRealSyncOccurred: true,
       isPreviewDismissed: true,
       lastSyncedAt: syncTimestamp,
+      pendingCloudRepoMeta: pendingMap,
     };
 
     return {
@@ -948,6 +1275,7 @@ export class StarVaultRepository {
       ? currentSnapshot.repos
       : [];
 
+    const pendingMap = { ...currentSnapshot.pendingCloudRepoMeta };
     const existingById = new Map<number, StarredRepo>(
       existingRealRepos.map((r) => [r.id, r]),
     );
@@ -955,7 +1283,11 @@ export class StarVaultRepository {
 
     const mergedRemote = remoteRepos.map((incoming) => {
       const existing = existingById.get(incoming.id);
-      return existing ? mergeGitHubUpdate(existing, incoming) : incoming;
+      const merged = existing ? mergeGitHubUpdate(existing, incoming) : incoming;
+      const key = String(incoming.id);
+      const pending = pendingMap[key];
+      delete pendingMap[key];
+      return CloudMergeEngine.applyPendingMetaToRepo(merged, pending);
     });
 
     let keptUnstarred: StarredRepo[] = [];
@@ -976,6 +1308,7 @@ export class StarVaultRepository {
       hasRealSyncOccurred: true,
       isPreviewDismissed: true,
       lastSyncedAt: syncTimestamp,
+      pendingCloudRepoMeta: pendingMap,
     };
 
     return {

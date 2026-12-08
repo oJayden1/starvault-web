@@ -6,9 +6,9 @@ import {
 } from '../model/models';
 
 export const defaultCollections: readonly CollectionFolder[] = [
-  { id: 'col_android', name: 'Android & Kotlin', iconName: 'code' },
-  { id: 'col_devtools', name: 'Dev Tools', iconName: 'terminal' },
-  { id: 'col_design', name: 'Design Systems', iconName: 'palette' },
+  { id: 'col_android', name: 'Android & Kotlin', iconName: 'code', updatedAtMillis: 0 },
+  { id: 'col_devtools', name: 'Dev Tools', iconName: 'terminal', updatedAtMillis: 0 },
+  { id: 'col_design', name: 'Design Systems', iconName: 'palette', updatedAtMillis: 0 },
 ];
 
 export const sampleRepos: readonly StarredRepo[] = [
@@ -134,6 +134,8 @@ export const SampleStarsProvider = {
       hasRealSyncOccurred: false,
       isPreviewDismissed: false,
       lastSyncedAt: null,
+      deletedCollectionIds: {},
+      pendingCloudRepoMeta: {},
     };
   },
 };
