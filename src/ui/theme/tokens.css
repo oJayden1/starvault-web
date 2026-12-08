@@ -1,0 +1,256 @@
+/* ==========================================================================
+   StarVault — Material 3 Design Tokens
+   1:1 parity with Android Color.kt, Theme.kt, and Type.kt
+   ========================================================================== */
+
+:root {
+  /* Typography Families */
+  --font-display: 'Space Grotesk', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-body: 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* Typography Scale (Type.kt) */
+  --md-sys-typescale-headline-large-size: 30px;
+  --md-sys-typescale-headline-large-line-height: 36px;
+  --md-sys-typescale-headline-large-weight: 700;
+  --md-sys-typescale-headline-large-tracking: -0.5px;
+
+  --md-sys-typescale-headline-medium-size: 24px;
+  --md-sys-typescale-headline-medium-line-height: 30px;
+  --md-sys-typescale-headline-medium-weight: 700;
+  --md-sys-typescale-headline-medium-tracking: -0.25px;
+
+  --md-sys-typescale-headline-small-size: 20px;
+  --md-sys-typescale-headline-small-line-height: 26px;
+  --md-sys-typescale-headline-small-weight: 600;
+  --md-sys-typescale-headline-small-tracking: 0px;
+
+  --md-sys-typescale-title-large-size: 20px;
+  --md-sys-typescale-title-large-line-height: 26px;
+  --md-sys-typescale-title-large-weight: 600;
+  --md-sys-typescale-title-large-tracking: 0px;
+
+  --md-sys-typescale-title-medium-size: 16px;
+  --md-sys-typescale-title-medium-line-height: 22px;
+  --md-sys-typescale-title-medium-weight: 600;
+  --md-sys-typescale-title-medium-tracking: 0.1px;
+
+  --md-sys-typescale-title-small-size: 14px;
+  --md-sys-typescale-title-small-line-height: 20px;
+  --md-sys-typescale-title-small-weight: 600;
+  --md-sys-typescale-title-small-tracking: 0.1px;
+
+  --md-sys-typescale-body-large-size: 15px;
+  --md-sys-typescale-body-large-line-height: 22px;
+  --md-sys-typescale-body-large-weight: 400;
+  --md-sys-typescale-body-large-tracking: 0.15px;
+
+  --md-sys-typescale-body-medium-size: 14px;
+  --md-sys-typescale-body-medium-line-height: 20px;
+  --md-sys-typescale-body-medium-weight: 400;
+  --md-sys-typescale-body-medium-tracking: 0.2px;
+
+  --md-sys-typescale-body-small-size: 12px;
+  --md-sys-typescale-body-small-line-height: 16px;
+  --md-sys-typescale-body-small-weight: 400;
+  --md-sys-typescale-body-small-tracking: 0.25px;
+
+  --md-sys-typescale-label-large-size: 14px;
+  --md-sys-typescale-label-large-line-height: 20px;
+  --md-sys-typescale-label-large-weight: 600;
+  --md-sys-typescale-label-large-tracking: 0.1px;
+
+  --md-sys-typescale-label-medium-size: 12px;
+  --md-sys-typescale-label-medium-line-height: 16px;
+  --md-sys-typescale-label-medium-weight: 500;
+  --md-sys-typescale-label-medium-tracking: 0.4px;
+
+  --md-sys-typescale-label-small-size: 11px;
+  --md-sys-typescale-label-small-line-height: 14px;
+  --md-sys-typescale-label-small-weight: 500;
+  --md-sys-typescale-label-small-tracking: 0.3px;
+
+  /* Shape Radii (Theme.kt StarVaultShapes) */
+  --md-sys-shape-corner-extra-small: 8px;
+  --md-sys-shape-corner-small: 12px;
+  --md-sys-shape-corner-medium: 16px;
+  --md-sys-shape-corner-large: 24px;
+  --md-sys-shape-corner-extra-large: 28px;
+  --md-sys-shape-corner-full: 9999px;
+
+  /* Semantic Language Badge Dot Colors (Color.kt) */
+  --lang-kotlin: #7F52FF;
+  --lang-rust: #DEA584;
+  --lang-python: #3572A5;
+  --lang-typescript: #3178C6;
+  --lang-javascript: #F1E05A;
+  --lang-cpp: #F34B7D;
+  --lang-go: #00ADD8;
+  --lang-swift: #F05138;
+  --lang-default: #6B7280;
+
+  /* Motion */
+  --motion-fast: 150ms cubic-bezier(0.2, 0, 0, 1);
+  --motion-standard: 220ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+/* ==========================================================================
+   Light Palette — Precision Cobalt & Warm Amber Star
+   ========================================================================== */
+:root,
+[data-theme='light'] {
+  color-scheme: light;
+
+  --md-sys-color-primary: #2B50EC;
+  --md-sys-color-on-primary: #FFFFFF;
+  --md-sys-color-primary-container: #DDE1FF;
+  --md-sys-color-on-primary-container: #001356;
+
+  --md-sys-color-secondary: #006874;
+  --md-sys-color-on-secondary: #FFFFFF;
+  --md-sys-color-secondary-container: #9EEFFD;
+  --md-sys-color-on-secondary-container: #001F24;
+
+  --md-sys-color-tertiary: #8E4F00;
+  --md-sys-color-on-tertiary: #FFFFFF;
+  --md-sys-color-tertiary-container: #FFDDB8;
+  --md-sys-color-on-tertiary-container: #2E1600;
+
+  --md-sys-color-error: #BA1A1A;
+  --md-sys-color-on-error: #FFFFFF;
+  --md-sys-color-error-container: #FFDAD6;
+  --md-sys-color-on-error-container: #410002;
+
+  --md-sys-color-background: #F8F9FC;
+  --md-sys-color-on-background: #181B23;
+  --md-sys-color-surface: #F8F9FC;
+  --md-sys-color-on-surface: #181B23;
+  --md-sys-color-surface-variant: #E2E4EC;
+  --md-sys-color-on-surface-variant: #444753;
+
+  --md-sys-color-surface-container-lowest: #FFFFFF;
+  --md-sys-color-surface-container-low: #F2F4F8;
+  --md-sys-color-surface-container: #ECEEF4;
+  --md-sys-color-surface-container-high: #E6E8EF;
+  --md-sys-color-surface-container-highest: #E0E2EA;
+
+  --md-sys-color-outline: #747784;
+  --md-sys-color-outline-variant: #C4C6D2;
+
+  --md-sys-color-inverse-surface: #2D3038;
+  --md-sys-color-inverse-on-surface: #F0F1F7;
+  --md-sys-color-inverse-primary: #B8C4FF;
+  --md-sys-color-scrim: rgba(15, 18, 24, 0.38);
+
+  /* Subtle M3 Elevation Shadows (Light) */
+  --elevation-1: 0 1px 2px rgba(24, 27, 35, 0.06), 0 1px 3px rgba(24, 27, 35, 0.04);
+  --elevation-2: 0 4px 12px rgba(24, 27, 35, 0.08), 0 1px 3px rgba(24, 27, 35, 0.05);
+  --elevation-3: 0 12px 32px rgba(24, 27, 35, 0.14), 0 4px 10px rgba(24, 27, 35, 0.06);
+}
+
+/* ==========================================================================
+   Dark Palette — Obsidian Slate & Luminous Starlight
+   Active when OS prefers dark and theme is unset or "system"
+   ========================================================================== */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    color-scheme: dark;
+
+    --md-sys-color-primary: #B8C4FF;
+    --md-sys-color-on-primary: #002287;
+    --md-sys-color-primary-container: #0034BF;
+    --md-sys-color-on-primary-container: #DDE1FF;
+
+    --md-sys-color-secondary: #4FD8EB;
+    --md-sys-color-on-secondary: #00363D;
+    --md-sys-color-secondary-container: #004F58;
+    --md-sys-color-on-secondary-container: #9EEFFD;
+
+    --md-sys-color-tertiary: #FFB963;
+    --md-sys-color-on-tertiary: #4C2700;
+    --md-sys-color-tertiary-container: #6C3B00;
+    --md-sys-color-on-tertiary-container: #FFDDB8;
+
+    --md-sys-color-error: #FFB4AB;
+    --md-sys-color-on-error: #690005;
+    --md-sys-color-error-container: #93000A;
+    --md-sys-color-on-error-container: #FFDAD6;
+
+    --md-sys-color-background: #0F1218;
+    --md-sys-color-on-background: #E3E6EE;
+    --md-sys-color-surface: #0F1218;
+    --md-sys-color-on-surface: #E3E6EE;
+    --md-sys-color-surface-variant: #444753;
+    --md-sys-color-on-surface-variant: #C4C6D2;
+
+    --md-sys-color-surface-container-lowest: #0A0D12;
+    --md-sys-color-surface-container-low: #171B22;
+    --md-sys-color-surface-container: #1B1F27;
+    --md-sys-color-surface-container-high: #252A33;
+    --md-sys-color-surface-container-highest: #303540;
+
+    --md-sys-color-outline: #8E909D;
+    --md-sys-color-outline-variant: #444753;
+
+    --md-sys-color-inverse-surface: #E3E6EE;
+    --md-sys-color-inverse-on-surface: #181B23;
+    --md-sys-color-inverse-primary: #2B50EC;
+    --md-sys-color-scrim: rgba(0, 0, 0, 0.58);
+
+    /* Subtle M3 Elevation Shadows (Dark) */
+    --elevation-1: 0 1px 3px rgba(0, 0, 0, 0.35);
+    --elevation-2: 0 6px 18px rgba(0, 0, 0, 0.45);
+    --elevation-3: 0 16px 40px rgba(0, 0, 0, 0.6);
+  }
+}
+
+/* Explicit Dark Theme Override */
+[data-theme='dark'] {
+  color-scheme: dark;
+
+  --md-sys-color-primary: #B8C4FF;
+  --md-sys-color-on-primary: #002287;
+  --md-sys-color-primary-container: #0034BF;
+  --md-sys-color-on-primary-container: #DDE1FF;
+
+  --md-sys-color-secondary: #4FD8EB;
+  --md-sys-color-on-secondary: #00363D;
+  --md-sys-color-secondary-container: #004F58;
+  --md-sys-color-on-secondary-container: #9EEFFD;
+
+  --md-sys-color-tertiary: #FFB963;
+  --md-sys-color-on-tertiary: #4C2700;
+  --md-sys-color-tertiary-container: #6C3B00;
+  --md-sys-color-on-tertiary-container: #FFDDB8;
+
+  --md-sys-color-error: #FFB4AB;
+  --md-sys-color-on-error: #690005;
+  --md-sys-color-error-container: #93000A;
+  --md-sys-color-on-error-container: #FFDAD6;
+
+  --md-sys-color-background: #0F1218;
+  --md-sys-color-on-background: #E3E6EE;
+  --md-sys-color-surface: #0F1218;
+  --md-sys-color-on-surface: #E3E6EE;
+  --md-sys-color-surface-variant: #444753;
+  --md-sys-color-on-surface-variant: #C4C6D2;
+
+  --md-sys-color-surface-container-lowest: #0A0D12;
+  --md-sys-color-surface-container-low: #171B22;
+  --md-sys-color-surface-container: #1B1F27;
+  --md-sys-color-surface-container-high: #252A33;
+  --md-sys-color-surface-container-highest: #303540;
+
+  --md-sys-color-outline: #8E909D;
+  --md-sys-color-outline-variant: #444753;
+
+  --md-sys-color-inverse-surface: #E3E6EE;
+  --md-sys-color-inverse-on-surface: #181B23;
+  --md-sys-color-inverse-primary: #2B50EC;
+  --md-sys-color-scrim: rgba(0, 0, 0, 0.58);
+
+  /* Subtle M3 Elevation Shadows (Dark) */
+  --elevation-1: 0 1px 3px rgba(0, 0, 0, 0.35);
+  --elevation-2: 0 6px 18px rgba(0, 0, 0, 0.45);
+  --elevation-3: 0 16px 40px rgba(0, 0, 0, 0.6);
+}

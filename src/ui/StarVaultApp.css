@@ -1,0 +1,340 @@
+/* ==========================================================================
+   StarVault — App Shell, Navigation Rail / Bar, Progress Banners & Snackbar
+   ========================================================================== */
+
+.sv-shell {
+  display: flex;
+  flex-direction: column;
+  min-height: 100dvh;
+  width: 100%;
+  background-color: var(--md-sys-color-background);
+  color: var(--md-sys-color-on-background);
+}
+
+@media (min-width: 600px) {
+  .sv-shell {
+    flex-direction: row;
+  }
+}
+
+/* ==========================================================================
+   Desktop / Tablet NavigationRail (>= 600px)
+   ========================================================================== */
+.sv-nav-rail {
+  display: none;
+}
+
+@media (min-width: 600px) {
+  .sv-nav-rail {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: space-between;
+    width: 84px;
+    flex-shrink: 0;
+    height: 100dvh;
+    position: sticky;
+    top: 0;
+    padding: 16px 8px 18px;
+    background-color: var(--md-sys-color-surface-container-low);
+    border-right: 1px solid var(--md-sys-color-outline-variant);
+    z-index: 20;
+  }
+}
+
+.sv-nav-rail-top {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 20px;
+  width: 100%;
+}
+
+.sv-rail-brand {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  border-radius: var(--md-sys-shape-corner-small);
+  overflow: hidden;
+  background-color: var(--md-sys-color-primary-container);
+}
+
+.sv-rail-brand img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.sv-nav-rail-items {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+}
+
+.sv-nav-rail-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  padding: 4px 0;
+  border: none;
+  background: transparent;
+  color: var(--md-sys-color-on-surface-variant);
+  transition: color var(--motion-fast);
+}
+
+.sv-nav-rail-item:hover {
+  color: var(--md-sys-color-on-surface);
+}
+
+.sv-nav-rail-item.is-selected {
+  color: var(--md-sys-color-on-surface);
+}
+
+.sv-nav-indicator {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 56px;
+  height: 32px;
+  border-radius: var(--md-sys-shape-corner-full);
+  transition: background-color var(--motion-fast), color var(--motion-fast);
+}
+
+.sv-nav-rail-item:hover .sv-nav-indicator,
+.sv-nav-bar-item:hover .sv-nav-indicator {
+  background-color: color-mix(in srgb, var(--md-sys-color-on-surface) 8%, transparent);
+}
+
+.sv-nav-rail-item.is-selected .sv-nav-indicator,
+.sv-nav-bar-item.is-selected .sv-nav-indicator {
+  background-color: var(--md-sys-color-secondary-container);
+  color: var(--md-sys-color-on-secondary-container);
+}
+
+.sv-nav-label {
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+}
+
+.sv-nav-rail-item.is-selected .sv-nav-label,
+.sv-nav-bar-item.is-selected .sv-nav-label {
+  font-weight: 600;
+}
+
+.sv-rail-theme-btn {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  width: 56px;
+  padding: 8px 4px;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--md-sys-shape-corner-small);
+  background-color: var(--md-sys-color-surface-container);
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 10px;
+  font-weight: 600;
+  transition: background-color var(--motion-fast), color var(--motion-fast),
+    border-color var(--motion-fast);
+}
+
+.sv-rail-theme-btn:hover {
+  background-color: var(--md-sys-color-surface-container-high);
+  color: var(--md-sys-color-on-surface);
+  border-color: var(--md-sys-color-outline);
+}
+
+/* ==========================================================================
+   Mobile Bottom NavigationBar (< 600px)
+   ========================================================================== */
+.sv-nav-bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 30;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  align-items: center;
+  min-height: 68px;
+  padding: 8px 8px calc(8px + env(safe-area-inset-bottom, 0px));
+  background-color: var(--md-sys-color-surface-container);
+  border-top: 1px solid var(--md-sys-color-outline-variant);
+}
+
+@media (min-width: 600px) {
+  .sv-nav-bar {
+    display: none;
+  }
+}
+
+.sv-nav-bar-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 2px 0;
+  border: none;
+  background: transparent;
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.sv-nav-bar-item.is-selected {
+  color: var(--md-sys-color-on-surface);
+}
+
+/* ==========================================================================
+   Main Column & Progress Banners
+   ========================================================================== */
+.sv-main-column {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 76px;
+}
+
+@media (min-width: 600px) {
+  .sv-main-column {
+    padding-bottom: 0;
+  }
+}
+
+.sv-content-area {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+}
+
+.sv-progress-banner {
+  width: 100%;
+  animation: sv-fade-in var(--motion-fast);
+}
+
+.sv-progress-banner.is-sync {
+  background-color: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+}
+
+.sv-progress-banner.is-organize {
+  background-color: var(--md-sys-color-secondary-container);
+  color: var(--md-sys-color-on-secondary-container);
+}
+
+.sv-progress-banner-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 6px 12px 6px 16px;
+}
+
+.sv-progress-banner-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.sv-progress-banner-cancel {
+  color: inherit !important;
+  min-height: 34px;
+}
+
+.sv-linear-progress {
+  position: relative;
+  width: 100%;
+  height: 4px;
+  overflow: hidden;
+  background-color: color-mix(in srgb, currentColor 14%, transparent);
+}
+
+.sv-linear-progress-bar {
+  height: 100%;
+  background-color: var(--md-sys-color-primary);
+  transition: width 220ms ease;
+}
+
+.sv-progress-banner.is-organize .sv-linear-progress-bar {
+  background-color: var(--md-sys-color-secondary);
+}
+
+.sv-linear-progress-bar.is-indeterminate {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 40%;
+  animation: sv-indeterminate 1.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@keyframes sv-indeterminate {
+  0% {
+    left: -40%;
+  }
+  100% {
+    left: 100%;
+  }
+}
+
+/* ==========================================================================
+   Snackbar Host
+   ========================================================================== */
+.sv-snackbar-host {
+  position: fixed;
+  left: 16px;
+  right: 16px;
+  bottom: 84px;
+  z-index: 70;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+
+@media (min-width: 600px) {
+  .sv-snackbar-host {
+    left: 100px;
+    right: 24px;
+    bottom: 24px;
+  }
+}
+
+.sv-snackbar {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  max-width: 520px;
+  width: fit-content;
+  padding: 12px 16px;
+  border-radius: var(--md-sys-shape-corner-small);
+  background-color: var(--md-sys-color-inverse-surface);
+  color: var(--md-sys-color-inverse-on-surface);
+  box-shadow: var(--elevation-2);
+  animation: sv-slide-up var(--motion-standard);
+}
+
+.sv-snackbar-dismiss {
+  border: none;
+  background: transparent;
+  color: var(--md-sys-color-inverse-primary);
+  font-weight: 600;
+  padding: 4px 6px;
+  border-radius: 6px;
+}
+
+.sv-snackbar-dismiss:hover {
+  background-color: color-mix(in srgb, var(--md-sys-color-inverse-primary) 16%, transparent);
+}

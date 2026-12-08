@@ -1,0 +1,29 @@
+{
+  "name": "starvault-web",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "StarVault — GitHub Stars Organizer (Web Edition)",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "build:singlefile": "SINGLE_FILE=1 vite build",
+    "preview": "vite preview",
+    "test": "vitest",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "lucide-react": "^0.511.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "typescript": "^5.7.3",
+    "vite": "^6.1.0",
+    "vite-plugin-singlefile": "^2.1.0",
+    "vitest": "^3.0.5"
+  }
+}

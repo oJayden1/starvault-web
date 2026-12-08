@@ -1,0 +1,995 @@
+import { BrowserJsonStorage } from '../local/browserJsonStorage';
+import { SampleStarsProvider } from '../local/sampleStarsProvider';
+import {
+  type AiSearchResultItem,
+  type CollectionFolder,
+  type StarredRepo,
+  type VaultLibrarySnapshot,
+  type VaultPreferences,
+  createDefaultPreferences,
+  getAllTags,
+  mergeGitHubUpdate,
+  parseVaultLibrarySnapshot,
+  parseVaultPreferences,
+} from '../model/models';
+import { GitHubSyncClient, isAbortError } from '../remote/githubSyncClient';
+import { type BatchRepoAiItem } from '../remote/ai/aiJsonParser';
+import { StarVaultAiService } from '../remote/ai/starVaultAiService';
+
+export interface SyncSummary {
+  syncedCount: number;
+  keptUnstarredCount: number;
+  skipped: boolean;
+}
+
+export interface DeltaSyncSummary {
+  addedRepoIds: number[];
+  skipped: boolean;
+}
+
+export interface OrganizeSummary {
+  analyzedCount: number;
+  totalAttempted: number;
+}
+
+class AsyncMutex {
+  private tail: Promise<void> = Promise.resolve();
+
+  async runExclusive<T>(fn: () => Promise<T> | T): Promise<T> {
+    const prev = this.tail;
+    let release!: () => void;
+    this.tail = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  }
+}
+
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(
+        typeof DOMException !== 'undefined'
+          ? new DOMException('The operation was aborted.', 'AbortError')
+          : Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' }),
+      );
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(
+        typeof DOMException !== 'undefined'
+          ? new DOMException('The operation was aborted.', 'AbortError')
+          : Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' }),
+      );
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function generateShortId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID().slice(0, 8);
+  }
+  return Math.random().toString(36).slice(2, 10).padEnd(8, '0');
+}
+
+function chunkArray<T>(items: readonly T[], size: number): T[][] {
+  const chunks: T[][] = [];
+  for (let i = 0; i < items.length; i += size) {
+    chunks.push(items.slice(i, i + size));
+  }
+  return chunks;
+}
+
+export interface StarVaultRepositoryOptions {
+  storage?: BrowserJsonStorage;
+  gitHubClient?: GitHubSyncClient;
+  aiService?: StarVaultAiService;
+  clockMillis?: () => number;
+  batchDelayMs?: number;
+}
+
+export class StarVaultRepository {
+  static readonly LIBRARY_KEY = 'starvault_library.json';
+  static readonly PREFS_KEY = 'starvault_settings.json';
+
+  private readonly storage: BrowserJsonStorage;
+  private readonly gitHubClient: GitHubSyncClient;
+  private readonly aiService: StarVaultAiService;
+  private readonly clockMillis: () => number;
+  private readonly batchDelayMs: number;
+
+  private readonly mutex = new AsyncMutex();
+  private syncInProgress = false;
+
+  private librarySnapshot: VaultLibrarySnapshot;
+  private preferencesSnapshot: VaultPreferences;
+
+  private readonly listeners = new Set<() => void>();
+  private readonly unsubscribeStorage: () => void;
+
+  constructor(options: StarVaultRepositoryOptions = {}) {
+    this.storage = options.storage ?? new BrowserJsonStorage();
+    this.aiService = options.aiService ?? new StarVaultAiService();
+    this.clockMillis = options.clockMillis ?? (() => Date.now());
+    this.batchDelayMs = options.batchDelayMs ?? 1_000;
+
+    this.librarySnapshot = this.loadInitialLibrary();
+    this.preferencesSnapshot = this.loadInitialPreferences();
+
+    this.gitHubClient =
+      options.gitHubClient ??
+      new GitHubSyncClient({
+        tokenProvider: () => this.preferencesSnapshot.githubPat,
+      });
+
+    this.unsubscribeStorage = this.storage.subscribeExternalChanges(
+      [StarVaultRepository.LIBRARY_KEY, StarVaultRepository.PREFS_KEY],
+      () => {
+        void this.reloadFromStorage();
+      },
+    );
+  }
+
+  dispose(): void {
+    this.unsubscribeStorage();
+    this.listeners.clear();
+  }
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  };
+
+  getLibrary = (): VaultLibrarySnapshot => this.librarySnapshot;
+
+  getPreferences = (): VaultPreferences => this.preferencesSnapshot;
+
+  currentPreferencesSnapshot(): VaultPreferences {
+    return this.preferencesSnapshot;
+  }
+
+  isSyncCurrentlyRunning(): boolean {
+    return this.syncInProgress;
+  }
+
+  private notifyListeners(): void {
+    for (const listener of this.listeners) {
+      listener();
+    }
+  }
+
+  private loadInitialLibrary(): VaultLibrarySnapshot {
+    const stored = this.storage.read(
+      StarVaultRepository.LIBRARY_KEY,
+      parseVaultLibrarySnapshot,
+    );
+    if (stored !== null) {
+      if (
+        !stored.hasRealSyncOccurred &&
+        !stored.isPreviewDismissed &&
+        stored.repos.length === 0
+      ) {
+        const sample = SampleStarsProvider.initialSnapshot();
+        this.storage.write(StarVaultRepository.LIBRARY_KEY, sample);
+        return sample;
+      }
+      return stored;
+    }
+    const sample = SampleStarsProvider.initialSnapshot();
+    this.storage.write(StarVaultRepository.LIBRARY_KEY, sample);
+    return sample;
+  }
+
+  private loadInitialPreferences(): VaultPreferences {
+    const stored = this.storage.read(
+      StarVaultRepository.PREFS_KEY,
+      parseVaultPreferences,
+    );
+    if (stored !== null) {
+      return stored;
+    }
+    const defaults = createDefaultPreferences();
+    this.storage.write(StarVaultRepository.PREFS_KEY, defaults);
+    return defaults;
+  }
+
+  private writeLibraryLocked(updated: VaultLibrarySnapshot): void {
+    this.storage.write(StarVaultRepository.LIBRARY_KEY, updated);
+    this.librarySnapshot = updated;
+    this.notifyListeners();
+  }
+
+  private writePreferencesLocked(updated: VaultPreferences): void {
+    this.storage.write(StarVaultRepository.PREFS_KEY, updated);
+    this.preferencesSnapshot = updated;
+    this.notifyListeners();
+  }
+
+  private async updateLibrary(
+    transform: (snap: VaultLibrarySnapshot) => VaultLibrarySnapshot,
+  ): Promise<void> {
+    await this.mutex.runExclusive(() => {
+      this.writeLibraryLocked(transform(this.librarySnapshot));
+    });
+  }
+
+  async updatePreferences(
+    transform: (prefs: VaultPreferences) => VaultPreferences,
+  ): Promise<void> {
+    await this.mutex.runExclusive(() => {
+      this.writePreferencesLocked(transform(this.preferencesSnapshot));
+    });
+  }
+
+  /**
+   * Reloads preferences and library from localStorage (used on cross-tab storage events
+   * and when returning to the tab).
+   */
+  async reloadFromStorage(): Promise<boolean> {
+    return this.mutex.runExclusive(() => {
+      let changed = false;
+      const storedPrefs = this.storage.read(
+        StarVaultRepository.PREFS_KEY,
+        parseVaultPreferences,
+      );
+      if (
+        storedPrefs !== null &&
+        JSON.stringify(storedPrefs) !== JSON.stringify(this.preferencesSnapshot)
+      ) {
+        this.preferencesSnapshot = storedPrefs;
+        changed = true;
+      }
+
+      const storedLib = this.storage.read(
+        StarVaultRepository.LIBRARY_KEY,
+        parseVaultLibrarySnapshot,
+      );
+      if (
+        storedLib !== null &&
+        JSON.stringify(storedLib) !== JSON.stringify(this.librarySnapshot)
+      ) {
+        this.librarySnapshot = storedLib;
+        changed = true;
+      }
+
+      if (changed) {
+        this.notifyListeners();
+      }
+      return changed;
+    });
+  }
+
+  async reloadIfSyncTimestampChanged(): Promise<boolean> {
+    return this.reloadFromStorage();
+  }
+
+  async updatePersonalNote(repoId: number, note: string): Promise<void> {
+    await this.updateLibrary((snap) => ({
+      ...snap,
+      repos: snap.repos.map((repo) =>
+        repo.id === repoId ? { ...repo, personalNote: note } : repo,
+      ),
+    }));
+  }
+
+  async addCustomTag(repoId: number, rawTag: string): Promise<void> {
+    const cleaned = rawTag.trim().replace(/^#/, '').trim();
+    if (!cleaned) return;
+    await this.updateLibrary((snap) => ({
+      ...snap,
+      repos: snap.repos.map((repo) => {
+        if (repo.id !== repoId) return repo;
+        const exists = getAllTags(repo).some(
+          (t) => t.toLowerCase() === cleaned.toLowerCase(),
+        );
+        if (exists) return repo;
+        return { ...repo, customTags: [...repo.customTags, cleaned] };
+      }),
+    }));
+  }
+
+  async removeTag(repoId: number, tag: string): Promise<void> {
+    const targetLower = tag.toLowerCase();
+    await this.updateLibrary((snap) => ({
+      ...snap,
+      repos: snap.repos.map((repo) => {
+        if (repo.id !== repoId) return repo;
+        return {
+          ...repo,
+          customTags: repo.customTags.filter((t) => t.toLowerCase() !== targetLower),
+          aiTags: repo.aiTags.filter((t) => t.toLowerCase() !== targetLower),
+        };
+      }),
+    }));
+  }
+
+  async assignCollection(repoId: number, collectionId: string | null): Promise<void> {
+    await this.updateLibrary((snap) => ({
+      ...snap,
+      repos: snap.repos.map((repo) =>
+        repo.id === repoId ? { ...repo, collectionId } : repo,
+      ),
+    }));
+  }
+
+  async createCollection(
+    name: string,
+    iconName: string,
+    assignToRepoId: number | null = null,
+  ): Promise<CollectionFolder | null> {
+    const trimmed = name.trim();
+    if (!trimmed) return null;
+    const created: CollectionFolder = {
+      id: `col_${generateShortId()}`,
+      name: trimmed,
+      iconName: iconName || 'folder',
+    };
+    await this.updateLibrary((snap) => ({
+      ...snap,
+      collections: [...snap.collections, created],
+      repos:
+        assignToRepoId !== null
+          ? snap.repos.map((repo) =>
+              repo.id === assignToRepoId ? { ...repo, collectionId: created.id } : repo,
+            )
+          : snap.repos,
+    }));
+    return created;
+  }
+
+  async renameCollection(
+    collectionId: string,
+    newName: string,
+    newIconName: string,
+  ): Promise<void> {
+    const trimmed = newName.trim();
+    if (!trimmed) return;
+    await this.updateLibrary((snap) => ({
+      ...snap,
+      collections: snap.collections.map((col) =>
+        col.id === collectionId
+          ? { ...col, name: trimmed, iconName: newIconName }
+          : col,
+      ),
+    }));
+  }
+
+  async deleteCollection(collectionId: string): Promise<void> {
+    await this.updateLibrary((snap) => ({
+      ...snap,
+      collections: snap.collections.filter((col) => col.id !== collectionId),
+      repos: snap.repos.map((repo) =>
+        repo.collectionId === collectionId ? { ...repo, collectionId: null } : repo,
+      ),
+    }));
+  }
+
+  async bulkAssignCollection(
+    repoIds: ReadonlySet<number>,
+    collectionId: string | null,
+  ): Promise<void> {
+    if (repoIds.size === 0) return;
+    await this.updateLibrary((snap) => ({
+      ...snap,
+      repos: snap.repos.map((repo) =>
+        repoIds.has(repo.id) ? { ...repo, collectionId } : repo,
+      ),
+    }));
+  }
+
+  async bulkAddTag(repoIds: ReadonlySet<number>, rawTag: string): Promise<void> {
+    const cleaned = rawTag.trim().replace(/^#/, '').trim().toLowerCase();
+    if (repoIds.size === 0 || !cleaned) return;
+    await this.updateLibrary((snap) => ({
+      ...snap,
+      repos: snap.repos.map((repo) => {
+        if (!repoIds.has(repo.id)) return repo;
+        const exists = getAllTags(repo).some((t) => t.toLowerCase() === cleaned);
+        if (exists) return repo;
+        return { ...repo, customTags: [...repo.customTags, cleaned] };
+      }),
+    }));
+  }
+
+  async resetAllAiAnalysisFlags(): Promise<void> {
+    await this.updateLibrary((snap) => ({
+      ...snap,
+      repos: snap.repos.map((repo) => ({ ...repo, isAiAnalyzed: false })),
+    }));
+  }
+
+  async clearLocalCache(): Promise<void> {
+    await this.updateLibrary((snap) => ({
+      ...snap,
+      repos: [],
+      hasRealSyncOccurred: false,
+      isPreviewDismissed: true,
+      lastSyncedAt: null,
+    }));
+    await this.updatePreferences((prefs) => ({
+      ...prefs,
+      lastSyncTimestamp: 0,
+    }));
+  }
+
+  async testGitHubConnection(signal?: AbortSignal): Promise<string> {
+    return this.gitHubClient.testConnection(this.preferencesSnapshot.githubPat, signal);
+  }
+
+  async testAiKey(signal?: AbortSignal): Promise<string> {
+    return this.aiService.testAiKey(this.preferencesSnapshot, signal);
+  }
+
+  async fetchTruncatedReadme(
+    owner: string,
+    repo: string,
+    signal?: AbortSignal,
+  ): Promise<string | null> {
+    return this.gitHubClient.fetchTruncatedReadme(owner, repo, signal);
+  }
+
+  /**
+   * Lazily fetches the truncated README (1,500 chars max), sends repo metadata + existing
+   * tag vocabulary to the configured BYOK AI provider, and persists the AI summary & tags.
+   */
+  async analyzeSingleRepoWithAi(
+    repoId: number,
+    signal?: AbortSignal,
+  ): Promise<StarredRepo> {
+    const { prefs, repo, vocab } = await this.mutex.runExclusive(() => ({
+      prefs: this.preferencesSnapshot,
+      repo: this.librarySnapshot.repos.find((r) => r.id === repoId) ?? null,
+      vocab: this.getExistingTagVocabularyLocked(),
+    }));
+
+    if (!repo) {
+      throw new Error('Repository not found');
+    }
+
+    const readme = await this.gitHubClient.fetchTruncatedReadme(
+      repo.owner,
+      repo.name,
+      signal,
+    );
+    const parsed = await this.aiService.analyzeSingleRepo(
+      repo,
+      vocab,
+      readme,
+      prefs,
+      signal,
+    );
+
+    let updatedRepo: StarredRepo = repo;
+    await this.updateLibrary((snap) => ({
+      ...snap,
+      repos: snap.repos.map((item) => {
+        if (item.id !== repoId) return item;
+        updatedRepo = {
+          ...item,
+          aiSummary: parsed.summary || item.aiSummary,
+          aiTags: parsed.tags,
+          isAiAnalyzed: true,
+        };
+        return updatedRepo;
+      }),
+    }));
+
+    return updatedRepo;
+  }
+
+  /**
+   * Processes ONLY repos where isAiAnalyzed == false in batches of 5.
+   * Fetches README only if description is empty or under 30 chars.
+   * Persists progress after EVERY batch under the shared Mutex and waits 1s between batches.
+   */
+  async autoOrganizeUntagged(
+    onProgress: (completed: number, total: number) => void,
+    signal?: AbortSignal,
+  ): Promise<OrganizeSummary> {
+    const { prefs, targets } = await this.mutex.runExclusive(() => ({
+      prefs: this.preferencesSnapshot,
+      targets: this.librarySnapshot.repos.filter((r) => !r.isAiAnalyzed),
+    }));
+
+    if (!prefs.aiApiKey.trim()) {
+      throw new Error('Add your AI API key in Settings first.');
+    }
+
+    const total = targets.length;
+    if (total === 0) {
+      return { analyzedCount: 0, totalAttempted: 0 };
+    }
+
+    onProgress(0, total);
+    const batches = chunkArray(targets, 5);
+    let processedCount = 0;
+    let succeededCount = 0;
+
+    for (let index = 0; index < batches.length; index++) {
+      if (signal?.aborted) {
+        throw typeof DOMException !== 'undefined'
+          ? new DOMException('The operation was aborted.', 'AbortError')
+          : Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' });
+      }
+
+      const batch = batches[index]!;
+      const batchInputs: Array<[StarredRepo, string | null]> = [];
+      for (const repo of batch) {
+        if (signal?.aborted) {
+          throw typeof DOMException !== 'undefined'
+            ? new DOMException('The operation was aborted.', 'AbortError')
+            : Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' });
+        }
+        const needsReadme = !repo.description || repo.description.trim().length < 30;
+        const readme = needsReadme
+          ? await this.gitHubClient.fetchTruncatedReadme(repo.owner, repo.name, signal)
+          : null;
+        batchInputs.push([repo, readme]);
+      }
+
+      const { latestPrefs, vocab } = await this.mutex.runExclusive(() => ({
+        latestPrefs: this.preferencesSnapshot,
+        vocab: this.getExistingTagVocabularyLocked(),
+      }));
+
+      const parsedItems = await this.aiService.analyzeRepoBatch(
+        batchInputs,
+        vocab,
+        latestPrefs,
+        3,
+        signal,
+      );
+
+      if (parsedItems.length > 0) {
+        const byId = new Map<number, BatchRepoAiItem>(
+          parsedItems.map((item) => [item.id, item]),
+        );
+        await this.updateLibrary((snap) => ({
+          ...snap,
+          repos: snap.repos.map((repo) => {
+            const item = byId.get(repo.id);
+            if (!item) return repo;
+            return {
+              ...repo,
+              aiSummary: item.summary || repo.aiSummary,
+              aiTags: item.tags,
+              isAiAnalyzed: true,
+            };
+          }),
+        }));
+        succeededCount += parsedItems.length;
+      }
+
+      processedCount += batch.length;
+      onProgress(processedCount, total);
+
+      if (index < batches.length - 1 && this.batchDelayMs > 0) {
+        await sleepAbortable(this.batchDelayMs, signal);
+      }
+    }
+
+    return { analyzedCount: succeededCount, totalAttempted: total };
+  }
+
+  /**
+   * Background-safe AI tagging limited strictly to newly added untagged repos, capped at
+   * `maxReposPerRun` (15) per run, in batches of 5 with a 1-second delay and save after
+   * each batch. Stops cleanly without throwing/retrying on quota or network errors.
+   */
+  async autoOrganizeNewlyAdded(
+    targetRepoIds: ReadonlySet<number>,
+    maxReposPerRun = 15,
+    signal?: AbortSignal,
+  ): Promise<OrganizeSummary> {
+    if (targetRepoIds.size === 0) {
+      return { analyzedCount: 0, totalAttempted: 0 };
+    }
+
+    const { prefs, targets } = await this.mutex.runExclusive(() => ({
+      prefs: this.preferencesSnapshot,
+      targets: this.librarySnapshot.repos
+        .filter((r) => !r.isAiAnalyzed && targetRepoIds.has(r.id))
+        .slice(0, maxReposPerRun),
+    }));
+
+    if (!prefs.aiApiKey.trim() || targets.length === 0) {
+      return { analyzedCount: 0, totalAttempted: targets.length };
+    }
+
+    const batches = chunkArray(targets, 5);
+    let succeededCount = 0;
+
+    for (let index = 0; index < batches.length; index++) {
+      if (signal?.aborted) {
+        throw typeof DOMException !== 'undefined'
+          ? new DOMException('The operation was aborted.', 'AbortError')
+          : Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' });
+      }
+
+      const batch = batches[index]!;
+      const batchInputs: Array<[StarredRepo, string | null]> = [];
+      for (const repo of batch) {
+        if (signal?.aborted) {
+          throw typeof DOMException !== 'undefined'
+            ? new DOMException('The operation was aborted.', 'AbortError')
+            : Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' });
+        }
+        const needsReadme = !repo.description || repo.description.trim().length < 30;
+        const readme = needsReadme
+          ? await this.gitHubClient.fetchTruncatedReadme(repo.owner, repo.name, signal)
+          : null;
+        batchInputs.push([repo, readme]);
+      }
+
+      const { latestPrefs, vocab } = await this.mutex.runExclusive(() => ({
+        latestPrefs: this.preferencesSnapshot,
+        vocab: this.getExistingTagVocabularyLocked(),
+      }));
+      if (!latestPrefs.aiApiKey.trim()) break;
+
+      let parsedItems: BatchRepoAiItem[];
+      try {
+        parsedItems = await this.aiService.analyzeRepoBatch(
+          batchInputs,
+          vocab,
+          latestPrefs,
+          0,
+          signal,
+        );
+      } catch (err) {
+        if (isAbortError(err)) throw err;
+        // Stop remaining batches cleanly; previously saved batches remain persisted
+        break;
+      }
+
+      if (parsedItems.length > 0) {
+        const byId = new Map<number, BatchRepoAiItem>(
+          parsedItems.map((item) => [item.id, item]),
+        );
+        await this.updateLibrary((snap) => ({
+          ...snap,
+          repos: snap.repos.map((repo) => {
+            const item = byId.get(repo.id);
+            if (!item) return repo;
+            return {
+              ...repo,
+              aiSummary: item.summary || repo.aiSummary,
+              aiTags: item.tags,
+              isAiAnalyzed: true,
+            };
+          }),
+        }));
+        succeededCount += parsedItems.length;
+      }
+
+      if (index < batches.length - 1 && this.batchDelayMs > 0) {
+        await sleepAbortable(this.batchDelayMs, signal);
+      }
+    }
+
+    return { analyzedCount: succeededCount, totalAttempted: targets.length };
+  }
+
+  async performAiSearch(
+    query: string,
+    signal?: AbortSignal,
+  ): Promise<AiSearchResultItem[]> {
+    const { prefs, repos } = await this.mutex.runExclusive(() => ({
+      prefs: this.preferencesSnapshot,
+      repos: this.librarySnapshot.repos,
+    }));
+    return this.aiService.semanticSearch(query, repos, prefs, signal);
+  }
+
+  private getExistingTagVocabularyLocked(): string[] {
+    const counts = new Map<string, number>();
+    for (const repo of this.librarySnapshot.repos) {
+      for (const tag of getAllTags(repo)) {
+        const normalized = tag.trim().toLowerCase();
+        if (normalized) {
+          counts.set(normalized, (counts.get(normalized) ?? 0) + 1);
+        }
+      }
+    }
+    return [...counts.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .map(([tag]) => tag);
+  }
+
+  /**
+   * Full manual sync across all pages. Skips cleanly if another sync is already running.
+   */
+  async syncFromGitHub(
+    onProgress: (fetchedCount: number) => void = () => {},
+    signal?: AbortSignal,
+  ): Promise<SyncSummary> {
+    if (this.syncInProgress) {
+      return { syncedCount: 0, keptUnstarredCount: 0, skipped: true };
+    }
+    this.syncInProgress = true;
+    try {
+      return await this.mutex.runExclusive(async () => {
+        const prefs = this.preferencesSnapshot;
+        const snap = this.librarySnapshot;
+        const remoteRepos = await this.gitHubClient.fetchStarredRepos(
+          prefs.githubPat,
+          onProgress,
+          signal,
+        );
+
+        const syncIso = this.currentIsoTimestamp();
+        const syncEpochMs = this.clockMillis();
+        const { snapshot: updatedSnapshot, keptUnstarredCount } =
+          StarVaultRepository.mergeSyncedRepos(
+            snap,
+            remoteRepos,
+            prefs.keepUnstarredWithNotes,
+            syncIso,
+          );
+
+        this.writeLibraryLocked(updatedSnapshot);
+        this.writePreferencesLocked({
+          ...this.preferencesSnapshot,
+          lastSyncTimestamp: syncEpochMs,
+        });
+
+        return {
+          syncedCount: remoteRepos.length,
+          keptUnstarredCount,
+          skipped: false,
+        };
+      });
+    } finally {
+      this.syncInProgress = false;
+    }
+  }
+
+  /**
+   * Fast delta sync sorted newest-first, stopping as soon as a known repo ID is seen and
+   * prepending newly starred repos without removing existing repos or overwriting local fields.
+   * Skips cleanly if another sync is already running.
+   */
+  async deltaSyncFromGitHub(signal?: AbortSignal): Promise<DeltaSyncSummary> {
+    if (this.syncInProgress) {
+      return { addedRepoIds: [], skipped: true };
+    }
+    this.syncInProgress = true;
+    try {
+      return await this.mutex.runExclusive(async () => {
+        const prefs = this.preferencesSnapshot;
+        const snap = this.librarySnapshot;
+        const knownIds = snap.hasRealSyncOccurred
+          ? new Set(snap.repos.map((r) => r.id))
+          : new Set<number>();
+
+        const newRepos = await this.gitHubClient.fetchDeltaStarredRepos(
+          prefs.githubPat,
+          knownIds,
+          signal,
+        );
+
+        const syncIso = this.currentIsoTimestamp();
+        const syncEpochMs = this.clockMillis();
+        const { snapshot: updatedSnapshot, addedIds } =
+          StarVaultRepository.mergeDeltaSyncedRepos(snap, newRepos, syncIso);
+
+        this.writeLibraryLocked(updatedSnapshot);
+        this.writePreferencesLocked({
+          ...this.preferencesSnapshot,
+          lastSyncTimestamp: syncEpochMs,
+        });
+
+        return {
+          addedRepoIds: addedIds,
+          skipped: false,
+        };
+      });
+    } finally {
+      this.syncInProgress = false;
+    }
+  }
+
+  async clearAllReposForEmptyPreview(): Promise<void> {
+    await this.updateLibrary((snap) => ({
+      ...snap,
+      repos: [],
+      isPreviewDismissed: true,
+    }));
+  }
+
+  async loadSampleStars(): Promise<void> {
+    await this.updateLibrary(() => SampleStarsProvider.initialSnapshot());
+  }
+
+  exportLibraryJson(): string {
+    return this.storage.stringify(this.librarySnapshot);
+  }
+
+  async importLibraryJson(rawJson: string): Promise<number> {
+    const imported = this.storage.parse(rawJson, parseVaultLibrarySnapshot);
+    return this.mutex.runExclusive(() => {
+      const merged = StarVaultRepository.mergeImportedBackup(
+        this.librarySnapshot,
+        imported,
+      );
+      this.writeLibraryLocked(merged);
+      return merged.repos.length;
+    });
+  }
+
+  private currentIsoTimestamp(): string {
+    return new Date(this.clockMillis()).toISOString().replace(/\.\d{3}Z$/, 'Z');
+  }
+
+  static mergeImportedBackup(
+    current: VaultLibrarySnapshot,
+    imported: VaultLibrarySnapshot,
+  ): VaultLibrarySnapshot {
+    if (!current.hasRealSyncOccurred || current.repos.length === 0) {
+      return imported;
+    }
+
+    const seenColIds = new Set<string>();
+    const mergedCollections: CollectionFolder[] = [];
+    for (const col of [...current.collections, ...imported.collections]) {
+      if (!seenColIds.has(col.id)) {
+        seenColIds.add(col.id);
+        mergedCollections.push(col);
+      }
+    }
+
+    const importedById = new Map<number, StarredRepo>(
+      imported.repos.map((r) => [r.id, r]),
+    );
+    const currentIds = new Set<number>(current.repos.map((r) => r.id));
+
+    const updatedCurrent = current.repos.map((repo) => {
+      const backup = importedById.get(repo.id);
+      if (!backup) return repo;
+
+      const seenTags = new Set<string>();
+      const mergedCustomTags: string[] = [];
+      for (const tag of [...repo.customTags, ...backup.customTags]) {
+        const lower = tag.toLowerCase();
+        if (!seenTags.has(lower)) {
+          seenTags.add(lower);
+          mergedCustomTags.push(tag);
+        }
+      }
+
+      return {
+        ...repo,
+        aiSummary: backup.aiSummary ?? repo.aiSummary,
+        aiTags: backup.aiTags.length > 0 ? [...backup.aiTags] : repo.aiTags,
+        customTags: mergedCustomTags,
+        collectionId: backup.collectionId ?? repo.collectionId,
+        personalNote:
+          backup.personalNote.trim().length > 0
+            ? backup.personalNote
+            : repo.personalNote,
+        isAiAnalyzed: repo.isAiAnalyzed || backup.isAiAnalyzed,
+      };
+    });
+
+    const extraBackedUp = imported.repos.filter((r) => !currentIds.has(r.id));
+
+    return {
+      ...current,
+      repos: [...updatedCurrent, ...extraBackedUp],
+      collections: mergedCollections,
+    };
+  }
+
+  static mergeDeltaSyncedRepos(
+    currentSnapshot: VaultLibrarySnapshot,
+    newRepos: readonly StarredRepo[],
+    syncTimestamp: string,
+  ): { snapshot: VaultLibrarySnapshot; addedIds: number[] } {
+    const existingRealRepos = currentSnapshot.hasRealSyncOccurred
+      ? currentSnapshot.repos
+      : [];
+
+    const existingIds = new Set<number>(existingRealRepos.map((r) => r.id));
+    const seenNew = new Set<number>();
+    const uniqueNew: StarredRepo[] = [];
+
+    for (const repo of newRepos) {
+      if (!existingIds.has(repo.id) && !seenNew.has(repo.id)) {
+        seenNew.add(repo.id);
+        uniqueNew.push({
+          ...repo,
+          starredOrderIndex: uniqueNew.length,
+        });
+      }
+    }
+
+    const shiftedExisting =
+      uniqueNew.length === 0
+        ? existingRealRepos
+        : existingRealRepos.map((repo) => ({
+            ...repo,
+            starredOrderIndex: repo.starredOrderIndex + uniqueNew.length,
+          }));
+
+    const updatedSnapshot: VaultLibrarySnapshot = {
+      ...currentSnapshot,
+      repos: [...uniqueNew, ...shiftedExisting],
+      hasRealSyncOccurred: true,
+      isPreviewDismissed: true,
+      lastSyncedAt: syncTimestamp,
+    };
+
+    return {
+      snapshot: updatedSnapshot,
+      addedIds: uniqueNew.map((r) => r.id),
+    };
+  }
+
+  static mergeSyncedRepos(
+    currentSnapshot: VaultLibrarySnapshot,
+    remoteRepos: readonly StarredRepo[],
+    keepUnstarredWithNotes: boolean,
+    syncTimestamp: string,
+  ): { snapshot: VaultLibrarySnapshot; keptUnstarredCount: number } {
+    const existingRealRepos = currentSnapshot.hasRealSyncOccurred
+      ? currentSnapshot.repos
+      : [];
+
+    const existingById = new Map<number, StarredRepo>(
+      existingRealRepos.map((r) => [r.id, r]),
+    );
+    const remoteIds = new Set<number>(remoteRepos.map((r) => r.id));
+
+    const mergedRemote = remoteRepos.map((incoming) => {
+      const existing = existingById.get(incoming.id);
+      return existing ? mergeGitHubUpdate(existing, incoming) : incoming;
+    });
+
+    let keptUnstarred: StarredRepo[] = [];
+    if (keepUnstarredWithNotes) {
+      let extraOrderIndex = remoteRepos.length;
+      keptUnstarred = existingRealRepos
+        .filter((r) => !remoteIds.has(r.id) && r.personalNote.trim().length > 0)
+        .map((repo) => ({
+          ...repo,
+          isUnstarredOnGitHub: true,
+          starredOrderIndex: extraOrderIndex++,
+        }));
+    }
+
+    const updatedSnapshot: VaultLibrarySnapshot = {
+      ...currentSnapshot,
+      repos: [...mergedRemote, ...keptUnstarred],
+      hasRealSyncOccurred: true,
+      isPreviewDismissed: true,
+      lastSyncedAt: syncTimestamp,
+    };
+
+    return {
+      snapshot: updatedSnapshot,
+      keptUnstarredCount: keptUnstarred.length,
+    };
+  }
+}
+
+let defaultRepositoryInstance: StarVaultRepository | null = null;
+
+export function getDefaultStarVaultRepository(): StarVaultRepository {
+  if (!defaultRepositoryInstance) {
+    defaultRepositoryInstance = new StarVaultRepository();
+  }
+  return defaultRepositoryInstance;
+}
